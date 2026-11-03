@@ -120,10 +120,11 @@ function recheck(ctx: Ctx, user: Row, scan: Row, settings: Settings): NextEvent 
   return next;
 }
 
-function resultPayload(ctx: Ctx, scan: Row, rec: { eventId: string; serverTime: number }, verification: string, flags: string[]) {
+function resultPayload(ctx: Ctx, scan: Row, rec: { eventId: string; serverTime: number }, verification: string, flags: string[], settings: Settings) {
+  const waits = verification === 'pending_review' || (verification === 'exception' && settings.scan_review_policy === 'manual');
   const branch = one(ctx.db, 'SELECT name FROM branches WHERE id = ?', scan.branch_id);
   return {
-    result: verification === 'captured' ? 'recorded' : 'pending_review',
+    result: waits ? 'pending_review' : 'recorded',
     eventType: scan.event_type,
     serverTime: rec.serverTime,
     branchName: branch?.name,
@@ -229,7 +230,7 @@ export function scanRoutes(ctx: Ctx): Router {
       const settings = getSettings(ctx);
       const next = recheck(ctx, auth.user, scan, settings);
       const flags: string[] = JSON.parse(scan.risk_flags);
-      const verification = flags.length ? 'pending_review' : 'captured';
+      const verification = flags.length && settings.scan_review_policy === 'manual' ? 'pending_review' : 'captured';
       let rec;
       try {
         writeSelfieFile(ctx, prepared.id, prepared.storageKey, prepared.stripped);
@@ -266,7 +267,7 @@ export function scanRoutes(ctx: Ctx): Router {
         throw e;
       }
       audit(ctx, auth.actor, `attendance.${scan.event_type}`, { type: 'event', id: rec.eventId }, { verification, flags });
-      res.json(resultPayload(ctx, scan, rec, verification, flags));
+      res.json(resultPayload(ctx, scan, rec, verification, flags, settings));
     },
   );
 
@@ -307,7 +308,7 @@ export function scanRoutes(ctx: Ctx): Router {
       throw e;
     }
     audit(ctx, auth.actor, 'attendance.selfie_exception', { type: 'event', id: rec.eventId }, { category, eventType: scan.event_type });
-    res.json(resultPayload(ctx, scan, rec, 'exception', flags));
+    res.json(resultPayload(ctx, scan, rec, 'exception', flags, settings));
   });
 
   r.post('/scan/:id/cancel', (req, res) => {

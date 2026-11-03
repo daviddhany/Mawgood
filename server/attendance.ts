@@ -111,6 +111,7 @@ export function resolveNextEvent(ctx: Ctx, user: Row, branchId: string, tz: stri
     throw new HttpError(409, 'repeated_scan', 'This scan repeats your previous one. No new record was made.', {
       lastEventType: last.event_type,
       lastEventAt: last.server_time,
+      nextAllowedAt: last.server_time + settings.min_event_interval_minutes * 60_000,
     });
   }
   const openShift = one(ctx.db, "SELECT * FROM shifts WHERE user_id = ? AND status = 'open'", user.id) ?? null;

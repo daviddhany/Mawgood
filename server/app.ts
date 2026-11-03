@@ -6,7 +6,7 @@ import { adminRoutes } from './admin.ts';
 import { authRoutes } from './auth.ts';
 import type { Ctx } from './context.ts';
 import { HttpError } from './context.ts';
-import { csrfGuard, errorHandler, noStore, securityHeaders, sessionLoader } from './http.ts';
+import { csrfGuard, devCors, errorHandler, noStore, securityHeaders, sessionLoader } from './http.ts';
 import { meRoutes } from './me.ts';
 import { displayRoutes } from './qr.ts';
 import { scanRoutes } from './scan.ts';
@@ -23,6 +23,7 @@ export function createApp(ctx: Ctx): express.Express {
   app.use(securityHeaders(ctx));
 
   const api = express.Router();
+  api.use(devCors(ctx));
   api.use(noStore);
   api.use(express.json({ limit: '64kb', type: 'application/json' }));
   api.use(sessionLoader(ctx));

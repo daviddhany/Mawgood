@@ -1,5 +1,15 @@
 // Strings only the native app needs. Everything else comes from the web app's dictionaries.
 export const mobileEn: Record<string, string> = {
+  'mobile.profile': 'Profile',
+  'mobile.shift': 'Shift',
+  'mobile.language': 'Language',
+  'mobile.tapToScanIn': 'Tap to clock in',
+  'mobile.tapToScanOut': 'Tap to clock out',
+  'mobile.lastDays': 'Last {n} days',
+  'mobile.inOut': 'In {in} · Out {out}',
+  'mobile.security': 'Password & security',
+  'mobile.more': 'More',
+  'mobile.recordedAt': 'Recorded at {time}',
   'mobile.server': 'Server: {url}',
   'mobile.adminOnWeb': 'Admin tools are on the web app. This app is for clocking in and out.',
   'mobile.enrollOnWeb': 'Your role needs two-step verification. Set it up once on the web app ({url}), then sign in here.',
@@ -12,10 +22,19 @@ export const mobileEn: Record<string, string> = {
   'mobile.locationDenied': 'Location was not shared, so this scan may be sent for review.',
   'mobile.aimAtCode': 'Point the camera at the code on the workplace screen.',
   'mobile.preparing': 'Preparing photo…',
-  'mobile.tryOnWebHelp': 'If the camera keeps failing, report a problem from the Help tab.',
 };
 
 export const mobileAr: Record<string, string> = {
+  'mobile.profile': 'الملف الشخصي',
+  'mobile.shift': 'المناوبة',
+  'mobile.language': 'اللغة',
+  'mobile.tapToScanIn': 'اضغط لتسجيل الحضور',
+  'mobile.tapToScanOut': 'اضغط لتسجيل الانصراف',
+  'mobile.lastDays': 'آخر {n} يوم',
+  'mobile.inOut': 'حضور {in} · انصراف {out}',
+  'mobile.security': 'كلمة المرور والأمان',
+  'mobile.more': 'المزيد',
+  'mobile.recordedAt': 'تم التسجيل الساعة {time}',
   'mobile.server': 'الخادم: {url}',
   'mobile.adminOnWeb': 'أدوات المسؤول متاحة في تطبيق الويب. هذا التطبيق لتسجيل الحضور والانصراف.',
   'mobile.enrollOnWeb': 'يتطلب دورك التحقق بخطوتين. أعدّه مرة واحدة في تطبيق الويب ({url})، ثم سجّل الدخول هنا.',
@@ -28,5 +47,4 @@ export const mobileAr: Record<string, string> = {
   'mobile.locationDenied': 'لم تتم مشاركة الموقع، لذا قد يُحال هذا التسجيل للمراجعة.',
   'mobile.aimAtCode': 'وجّه الكاميرا نحو الرمز على شاشة مكان العمل.',
   'mobile.preparing': 'جارٍ تجهيز الصورة…',
-  'mobile.tryOnWebHelp': 'إذا استمر تعطل الكاميرا، أبلغ عن مشكلة من تبويب المساعدة.',
 };

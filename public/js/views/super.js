@@ -301,6 +301,7 @@ const SETTING_FIELDS = [
   ['qr_grace_seconds', 'number'],
   ['scan_session_ttl_seconds', 'number'],
   ['min_event_interval_minutes', 'number'],
+  ['scan_review_policy', ['auto', 'manual']],
   ['outside_schedule_policy', ['allow', 'flag', 'reject']],
   ['allow_selfie_exceptions', 'bool'],
   ['selfie_retention_days', 'number'],

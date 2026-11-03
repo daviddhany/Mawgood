@@ -48,6 +48,7 @@ describe('attendance rules', () => {
     assert.equal(r.status, 409);
     assert.equal(r.body.error.code, 'repeated_scan');
     assert.equal(r.body.error.lastEventType, 'clock_in');
+    assert.equal(r.body.error.nextAllowedAt, r.body.error.lastEventAt + 5 * 60_000);
     assert.equal(shifts(h.users.emp.id).length, before);
   });
 

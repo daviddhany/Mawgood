@@ -19,6 +19,7 @@ const EMPLOYEE_ROUTES = [
 ];
 const ADMIN_ROUTES = [
   [/^\/admin\/?$/, admin.dashboard],
+  [/^\/admin\/attendance$/, admin.attendanceFeed],
   [/^\/admin\/people$/, admin.people],
   [/^\/admin\/people\/([\w-]+)$/, admin.profile],
   [/^\/admin\/reviews$/, admin.reviews],
@@ -47,7 +48,7 @@ state.refreshMe = refreshMe;
 function navItems() {
   const items = [];
   if (isAdmin()) {
-    items.push(['/admin', t('nav.dashboard')], ['/admin/people', t('nav.people')], ['/admin/reviews', t('nav.reviews')], ['/admin/exceptions', t('nav.exceptions')], ['/admin/corrections', t('nav.corrections')], ['/admin/alerts', t('nav.alerts')]);
+    items.push(['/admin', t('nav.dashboard')], ['/admin/attendance', t('nav.attendance')], ['/admin/people', t('nav.people')], ['/admin/reviews', t('nav.reviews')], ['/admin/exceptions', t('nav.exceptions')], ['/admin/corrections', t('nav.corrections')], ['/admin/alerts', t('nav.alerts')]);
     if (isSuper()) items.push(['/admin/org', t('nav.org')], ['/admin/settings', t('nav.settings')], ['/admin/audit', t('nav.audit')]);
     items.push(['/app', t('nav.myAttendance')]);
   } else {

@@ -1,50 +1,33 @@
-import { useColorScheme } from 'react-native';
-
-// Same palette as the web app, so both feel like one product.
-const light = {
-  bg: '#f5f6f4',
+// Pastel, light-only palette shared with the web app. Text colours keep at least 4.5:1 contrast.
+const palette = {
+  bg: '#fbf8f4',
   surface: '#ffffff',
-  surface2: '#eef1ee',
-  text: '#1b2421',
-  muted: '#5d6a65',
-  border: '#d9dfdb',
-  primary: '#0f6b5c',
+  surface2: '#f4f0fa',
+  text: '#2e2a3b',
+  muted: '#6e687d',
+  border: '#ebe5f1',
+  primary: '#6253c9',
   primaryInk: '#ffffff',
-  primarySoft: '#dcefe9',
-  ok: '#1d7a46',
-  okSoft: '#e1f3e8',
-  warn: '#9a5b00',
-  warnSoft: '#fbefd9',
-  bad: '#b3261e',
-  badSoft: '#fbe3e1',
-  info: '#1f5fa8',
-  infoSoft: '#e1ecf8',
+  primarySoft: '#ece9fc',
+  ok: '#217657',
+  okSoft: '#dcf4e8',
+  warn: '#9a5512',
+  warnSoft: '#fdebd6',
+  bad: '#b03b58',
+  badSoft: '#fce3ea',
+  info: '#2c69b0',
+  infoSoft: '#e0edfb',
+  lavender: '#e9e4fb',
+  mint: '#d7f3e6',
+  peach: '#ffe4d4',
+  butter: '#fff3c9',
+  rose: '#fde2ea',
 };
 
-const dark: typeof light = {
-  bg: '#111614',
-  surface: '#1a211e',
-  surface2: '#222b27',
-  text: '#e8eeeb',
-  muted: '#9fb0a9',
-  border: '#2f3a35',
-  primary: '#3fb39c',
-  primaryInk: '#06231d',
-  primarySoft: '#17352e',
-  ok: '#5ccf8c',
-  okSoft: '#173326',
-  warn: '#f0b552',
-  warnSoft: '#3a2c12',
-  bad: '#ff8a80',
-  badSoft: '#3d1d1b',
-  info: '#8ab8f0',
-  infoSoft: '#1a2a3d',
-};
-
-export type Colors = typeof light;
+export type Colors = typeof palette;
 
 export function useColors(): Colors {
-  return useColorScheme() === 'dark' ? dark : light;
+  return palette;
 }
 
 export type Tone = 'ok' | 'warn' | 'bad' | 'info' | 'neutral';
@@ -83,3 +66,11 @@ export const STATUS_TONE: Record<string, Tone> = {
   pending: 'warn',
   revoked: 'bad',
 };
+
+export const shadow = {
+  shadowColor: '#6253c9',
+  shadowOpacity: 0.08,
+  shadowRadius: 16,
+  shadowOffset: { width: 0, height: 6 },
+  elevation: 2,
+} as const;

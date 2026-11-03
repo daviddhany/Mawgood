@@ -16,6 +16,8 @@ export type Config = {
   scryptN: number;
   tlsCertFile?: string;
   tlsKeyFile?: string;
+  /** Development only: extra origins (e.g. Expo web on :8081) allowed to call the API cross-origin. */
+  devCorsOrigins: string[];
 };
 
 export class ConfigError extends Error {}
@@ -43,6 +45,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (selfieKey.equals(fieldKey) || selfieKey.equals(qrSigningKey) || fieldKey.equals(qrSigningKey)) {
     throw new ConfigError('QR_SIGNING_KEY, SELFIE_ENCRYPTION_KEY and FIELD_ENCRYPTION_KEY must all be different');
   }
+  const devCorsOrigins = (env.DEV_CORS_ORIGINS ?? '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/$/, ''))
+    .filter(Boolean);
+  if (devCorsOrigins.length && nodeEnv === 'production') {
+    throw new ConfigError('DEV_CORS_ORIGINS is for development only and must not be set in production');
+  }
   let trustProxy: Config['trustProxy'] = false;
   if (env.TRUST_PROXY) {
     trustProxy = /^\d+$/.test(env.TRUST_PROXY) ? Number(env.TRUST_PROXY) : env.TRUST_PROXY === 'true' ? true : env.TRUST_PROXY;
@@ -63,5 +72,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     scryptN: Number(env.SCRYPT_N ?? 131072),
     tlsCertFile: env.TLS_CERT_FILE,
     tlsKeyFile: env.TLS_KEY_FILE,
+    devCorsOrigins,
   };
 }

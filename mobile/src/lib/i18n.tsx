@@ -1,9 +1,9 @@
-import * as SecureStore from 'expo-secure-store';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { I18nManager, type TextStyle, type ViewStyle } from 'react-native';
 import { ar } from '../../../public/js/locales/ar.js';
 import { en } from '../../../public/js/locales/en.js';
 import { mobileAr, mobileEn } from './mobileStrings';
+import { getItem, setItem } from './storage';
 
 type Locale = 'en' | 'ar';
 const DICTS: Record<Locale, Record<string, string>> = {
@@ -43,23 +43,23 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const [timeZone, setTimeZone] = useState('UTC');
 
   useEffect(() => {
-    SecureStore.getItemAsync('hadir.locale').then((v) => {
+    getItem('hadir.locale').then((v) => {
       if (v === 'en' || v === 'ar') setLocaleState(v);
     });
   }, []);
 
   const setLocale = useCallback((l: Locale) => {
     setLocaleState(l);
-    SecureStore.setItemAsync('hadir.locale', l).catch(() => {});
+    setItem('hadir.locale', l).catch(() => {});
   }, []);
 
   const value = useMemo<I18n>(() => {
     const rtl = locale === 'ar';
     // We lay out RTL ourselves so switching language needs no app reload. If the OS has already
     // flipped the layout (device in an RTL language), undo that for English and keep it for Arabic.
-    const sysRtl = I18nManager.isRTL;
+    const sysRtl = I18nManager.isRTL === true; // undefined on web
     const flip = rtl !== sysRtl;
-    const swap = sysRtl && I18nManager.doLeftAndRightSwapInRTL;
+    const swap = sysRtl && I18nManager.doLeftAndRightSwapInRTL === true;
     const startAlign = rtl ? 'right' : 'left';
     const intl = rtl ? 'ar-EG' : 'en-GB';
     const t = (key: string, params?: Record<string, unknown>) => {

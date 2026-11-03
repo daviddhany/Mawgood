@@ -70,6 +70,10 @@ selfie), `selfies.ts` (storage, retention), `auth.ts` / `http.ts` (sessions, CSR
 | `security_alerts` | Risk signals for Admins / Super Admins |
 | `audit_log` | Append-only (UPDATE/DELETE blocked by triggers) |
 
+**Scan review** (Super Admin → Settings): **Automatic** (default) records every valid scan straight away. Risk signals are shown to Admins as tags, and an Admin can still reject a scan with a reason. **Manual** sends flagged scans and photo exceptions to the review queue.
+
+**Attendance page** (Admins): every scan of the day with the photo, name and time side by side, updating live. Photos appear only for authorised reviewers, and each photo load is written to the audit log.
+
 **Verification statuses**: `captured` (selfie, no risk flags) · `pending_review` (selfie + risk
 flags) · `exception` (no selfie, reason recorded) · `approved` / `rejected` (after review).
 

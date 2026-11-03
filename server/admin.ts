@@ -9,8 +9,8 @@ import { ADMIN_ROLES, getAuth, idParam, noStore, oneOf, reason, requireAuth, typ
 import { eventsFor, exceptionsFor, parseRange } from './me.ts';
 import { attendanceCsv, csvCell, dailyRecords, dashboard, recentAdjustments, summarize } from './reports.ts';
 import { readSelfie } from './selfies.ts';
-import { getSettings } from './settings.ts';
-import { addDays, isDate, zonedToMs } from './time.ts';
+import { getSettings, needsReviewSql } from './settings.ts';
+import { addDays, isDate, localDate, zonedToMs } from './time.ts';
 
 export function userSummary(u: Row) {
   return {
@@ -60,6 +60,53 @@ export function adminRoutes(ctx: Ctx): Router {
 
   r.get('/admin/dashboard', (_req, res) => {
     res.json(dashboard(ctx));
+  });
+
+  // Live attendance feed: every scan of a day with name, time and (for authorised reviewers) photo.
+  r.get('/admin/feed', (req, res) => {
+    const auth = getAuth(req);
+    const settings = getSettings(ctx);
+    const tz = settings.org_timezone;
+    const date = isDate(req.query.date) ? (req.query.date as string) : localDate(ctx.now(), tz);
+    const from = zonedToMs(date, '00:00', tz);
+    const to = zonedToMs(addDays(date, 1), '00:00', tz);
+    const after = typeof req.query.after === 'string' && /^\d+$/.test(req.query.after) ? Number(req.query.after) : 0;
+    const allowed = canViewSelfies(auth.user);
+    const rows = all(
+      ctx.db,
+      `SELECT e.id, e.user_id, e.event_type, e.server_time, e.verification_status, e.risk_flags, e.exception_category, e.exception_note,
+              e.selfie_id, s.deleted_at AS selfie_deleted_at, u.full_name, u.employee_number, u.role, b.name AS branch_name, d.name AS department_name
+       FROM attendance_events e JOIN users u ON u.id = e.user_id JOIN branches b ON b.id = e.branch_id
+       LEFT JOIN departments d ON d.id = u.department_id LEFT JOIN selfies s ON s.id = e.selfie_id
+       WHERE e.server_time >= ? AND e.server_time < ? AND e.server_time > ?
+       ${auth.user.role === 'super_admin' ? '' : "AND u.role != 'super_admin'"}
+       ORDER BY e.server_time DESC LIMIT 300`,
+      from,
+      to,
+      after,
+    );
+    res.json({
+      date,
+      canViewSelfies: allowed,
+      reviewPolicy: settings.scan_review_policy,
+      items: rows.map((e) => ({
+        id: e.id,
+        userId: e.user_id,
+        employeeName: e.full_name,
+        employeeNumber: e.employee_number,
+        department: e.department_name,
+        branchName: e.branch_name,
+        eventType: e.event_type,
+        serverTime: e.server_time,
+        verificationStatus: e.verification_status,
+        riskFlags: JSON.parse(e.risk_flags),
+        exceptionCategory: e.exception_category,
+        exceptionNote: e.exception_note,
+        hasSelfie: !!e.selfie_id && !e.selfie_deleted_at,
+        selfieId: allowed && e.selfie_id && !e.selfie_deleted_at ? e.selfie_id : null,
+        isOwn: e.user_id === auth.user.id,
+      })),
+    });
   });
 
   r.get('/admin/lookups', (_req, res) => {
@@ -168,13 +215,14 @@ export function adminRoutes(ctx: Ctx): Router {
       `SELECT e.*, u.full_name, u.employee_number, u.role, b.name AS branch_name, s.deleted_at AS selfie_deleted_at, ss.location_status, ss.distance_m
        FROM attendance_events e JOIN users u ON u.id = e.user_id JOIN branches b ON b.id = e.branch_id
        JOIN scan_sessions ss ON ss.id = e.scan_session_id LEFT JOIN selfies s ON s.id = e.selfie_id
-       WHERE ${status === 'pending' ? "e.verification_status IN ('pending_review', 'exception') AND e.reviewed_at IS NULL" : 'e.reviewed_at IS NOT NULL'}
+       WHERE ${status === 'pending' ? needsReviewSql(getSettings(ctx), 'e') : 'e.reviewed_at IS NOT NULL'}
        ${auth.user.role === 'super_admin' ? '' : "AND u.role != 'super_admin'"}
        ORDER BY e.server_time ${status === 'pending' ? 'ASC' : 'DESC'} LIMIT 200`,
     );
     const allowed = canViewSelfies(auth.user);
     res.json({
       canViewSelfies: allowed,
+      reviewPolicy: getSettings(ctx).scan_review_policy,
       items: rows.map((e) => ({
         id: e.id,
         userId: e.user_id,
@@ -242,7 +290,8 @@ export function adminRoutes(ctx: Ctx): Router {
       audit(ctx, auth.actor, 'selfie.view_denied', { type: 'selfie', id: String(req.params.id).slice(0, 64) });
       throw new HttpError(403, 'forbidden', 'You are not an authorized photo reviewer.');
     }
-    ctx.limiter.enforce(`selfie-view:${auth.user.id}`, 120, 60_000);
+    // The attendance feed shows photos inline, so allow a page full of thumbnails per minute.
+    ctx.limiter.enforce(`selfie-view:${auth.user.id}`, 600, 60_000);
     const selfie = one(ctx.db, 'SELECT s.*, u.role FROM selfies s JOIN users u ON u.id = s.user_id WHERE s.id = ?', idParam(req.params.id));
     if (!selfie || (selfie.role === 'super_admin' && auth.user.role !== 'super_admin')) throw new HttpError(404, 'not_found', 'Not found.');
     const jpeg = readSelfie(ctx, selfie.id);

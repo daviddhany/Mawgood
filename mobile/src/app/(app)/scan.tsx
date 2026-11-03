@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Image, Linking, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button, Card, Field, H1, Loading, Notice, Row, Txt } from '@/components/ui';
-import { ApiError, deleteFile, get, post, uploadSelfie } from '@/lib/api';
+import { ApiError, deleteFile, get, post, uploadSelfie, withTimeout } from '@/lib/api';
 import { errorText, useI18n } from '@/lib/i18n';
 import { useSession } from '@/lib/session';
 import { useColors } from '@/lib/theme';
@@ -34,7 +34,6 @@ type Step =
   | { name: 'reauth'; qr: string }
   | { name: 'confirm' }
   | { name: 'selfie'; notice?: string }
-  | { name: 'preparing' }
   | { name: 'preview'; uri: string }
   | { name: 'submitting' }
   | { name: 'problem'; kind: Problem; phase: 'qr' | 'selfie' }
@@ -59,6 +58,7 @@ export default function Scan() {
   const deadline = useRef(0);
   const camera = useRef<CameraView>(null);
   const [cameraReady, setCameraReady] = useState(false);
+  const [capturing, setCapturing] = useState(false);
 
   // Optional location check, disclosed on screen, only when the employer enabled it.
   useEffect(() => {
@@ -141,20 +141,23 @@ export default function Scan() {
   };
 
   const capture = async () => {
-    if (!camera.current || !cameraReady) return;
-    setStep({ name: 'preparing' });
+    if (!camera.current || !cameraReady || capturing) return;
+    // The camera must stay mounted until takePictureAsync resolves: switching screens first
+    // unmounts the CameraView and the capture never completes.
+    setCapturing(true);
     let original: string | null = null;
     try {
-      const photo = await camera.current.takePictureAsync({ quality: 0.7, exif: false });
+      const photo = await withTimeout(camera.current.takePictureAsync({ quality: 0.7, exif: false, shutterSound: false }), 10_000);
       original = photo.uri;
-      // Downscale to keep uploads small; the result is a fresh JPEG in the app's cache.
-      const rendered = await ImageManipulator.manipulate(photo.uri).resize(photo.width >= photo.height ? { height: 960 } : { width: 960 }).renderAsync();
-      const saved = await rendered.saveAsync({ format: SaveFormat.JPEG, compress: 0.8 });
+      // Downscale so the long side is 960 px (keeps uploads small); the result is a fresh JPEG in the app's cache.
+      const rendered = await withTimeout(ImageManipulator.manipulate(photo.uri).resize(photo.width >= photo.height ? { width: 960 } : { height: 960 }).renderAsync(), 10_000);
+      const saved = await withTimeout(rendered.saveAsync({ format: SaveFormat.JPEG, compress: 0.8 }), 10_000);
       setStep({ name: 'preview', uri: saved.uri });
     } catch {
       setStep({ name: 'problem', kind: 'capture_failed', phase: 'selfie' });
     } finally {
       deleteFile(original);
+      setCapturing(false);
     }
   };
 
@@ -168,7 +171,11 @@ export default function Scan() {
       refresh().catch(() => {});
       setStep({ name: 'done', result: res });
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'selfie_invalid') return setStep({ name: 'selfie', notice: errorText(t, e) });
+      if (e instanceof ApiError && e.code === 'selfie_invalid') {
+        deleteFile(uri);
+        setCameraReady(false);
+        return setStep({ name: 'selfie', notice: errorText(t, e) });
+      }
       deleteFile(uri);
       session.current = null;
       setStep({ name: 'failed', error: e });
@@ -264,7 +271,7 @@ export default function Scan() {
           {s.selfieRequired ? (
             <>
               <Txt>{t('scan.selfieExplain')}</Txt>
-              <Button big title={t('scan.takeSelfie')} onPress={() => setStep({ name: 'selfie' })} />
+              <Button big title={t('scan.takeSelfie')} onPress={() => { setCameraReady(false); setStep({ name: 'selfie' }); }} />
             </>
           ) : (
             <>
@@ -300,18 +307,15 @@ export default function Scan() {
             </View>
             <View style={styles.faceGuide} accessible={false} />
             <View style={{ padding: 16, gap: 10 }}>
-              <Button big title={t('scan.capture')} onPress={capture} disabled={!cameraReady} />
+              <Button big title={capturing ? t('mobile.preparing') : t('scan.capture')} onPress={capture} disabled={!cameraReady} loading={capturing} />
               <Txt small center color="#ddd">
                 {t('scan.timeLeft', { s: secondsLeft })}
               </Txt>
-              <Button kind="secondary" title={t('common.cancel')} onPress={cancel} />
+              <Button kind="secondary" title={t('common.cancel')} onPress={cancel} disabled={capturing} />
             </View>
           </SafeAreaView>
         </View>
       );
-
-    case 'preparing':
-      return <Shell><Loading label={t('mobile.preparing')} /></Shell>;
 
     case 'preview':
       return (
@@ -399,7 +403,7 @@ export default function Scan() {
       const code = e?.code ?? 'generic';
       const detail =
         code === 'repeated_scan' && e.extra?.lastEventAt
-          ? t('error.repeated_scan_detail', { event: t(`event.${e.extra.lastEventType}`), time: fmtTime(e.extra.lastEventAt) })
+          ? t('error.repeated_scan_detail', { event: t(`event.${e.extra.lastEventType}`), time: fmtTime(e.extra.lastEventAt), next: fmtTime(e.extra.nextAllowedAt) })
           : errorText(t, e);
       return (
         <Shell>

@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { errorText, useI18n } from '@/lib/i18n';
-import { STATUS_TONE, toneColors, useColors, type Tone } from '@/lib/theme';
+import { shadow, STATUS_TONE, toneColors, useColors, type Tone } from '@/lib/theme';
 
 export function Screen({ children, scroll = true, edges }: { children: ReactNode; scroll?: boolean; edges?: ('top' | 'bottom')[] }) {
   const c = useColors();
@@ -58,7 +58,7 @@ export function H2({ children }: { children: ReactNode }) {
 
 export function Card({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
   const c = useColors();
-  return <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }, style]}>{children}</View>;
+  return <View style={[styles.card, shadow, { backgroundColor: c.surface, borderColor: c.border }, style]}>{children}</View>;
 }
 
 export function Row({ children, style, wrap = true }: { children: ReactNode; style?: StyleProp<ViewStyle>; wrap?: boolean }) {
@@ -116,7 +116,7 @@ export function Field({ label, hint, ...input }: TextInputProps & { label: strin
         placeholderTextColor={c.muted}
         accessibilityLabel={label}
         {...input}
-        style={[styles.input, { borderColor: c.border, backgroundColor: c.surface, color: c.text, textAlign: start, writingDirection: rtl ? 'rtl' : 'ltr' }, input.multiline && { minHeight: 90, textAlignVertical: 'top' }]}
+        style={[styles.input, { borderColor: c.border, backgroundColor: c.surface2, color: c.text, textAlign: start, writingDirection: rtl ? 'rtl' : 'ltr' }, input.multiline && { minHeight: 90, textAlignVertical: 'top' }]}
       />
       {hint ? (
         <Txt small muted>
@@ -174,11 +174,11 @@ export function Empty({ text }: { text: string }) {
   );
 }
 
-export function Stat({ label, value, tone }: { label: string; value: string | number; tone?: Tone }) {
+export function Stat({ label, value, tone, bg }: { label: string; value: string | number; tone?: Tone; bg?: string }) {
   const c = useColors();
   const color = tone && tone !== 'neutral' ? toneColors(c, tone).fg : c.text;
   return (
-    <View style={[styles.stat, { backgroundColor: c.surface, borderColor: c.border }]}>
+    <View style={[styles.stat, { backgroundColor: bg ?? c.surface2 }]}>
       <Text style={{ fontSize: 22, fontWeight: '800', color }}>{value}</Text>
       <Text style={{ fontSize: 13, color: c.muted }}>{label}</Text>
     </View>
@@ -187,13 +187,13 @@ export function Stat({ label, value, tone }: { label: string; value: string | nu
 
 const styles = StyleSheet.create({
   scroll: { padding: 16, gap: 14, paddingBottom: 32 },
-  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 16, gap: 10 },
-  button: { minHeight: 48, paddingHorizontal: 18, borderRadius: 10, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
-  buttonBig: { minHeight: 60, borderRadius: 14 },
+  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 24, padding: 18, gap: 12 },
+  button: { minHeight: 50, paddingHorizontal: 22, borderRadius: 999, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
+  buttonBig: { minHeight: 60 },
   badge: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 99, alignSelf: 'flex-start' },
-  input: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16, minHeight: 48 },
-  notice: { borderRadius: 10, padding: 14 },
+  input: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 12, fontSize: 16, minHeight: 50 },
+  notice: { borderRadius: 18, padding: 14 },
   loading: { padding: 32, alignItems: 'center', gap: 10 },
-  empty: { padding: 20, borderRadius: 10 },
-  stat: { flexGrow: 1, flexBasis: '30%', minWidth: 100, borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 12 },
+  empty: { padding: 20, borderRadius: 18 },
+  stat: { flexGrow: 1, flexBasis: '30%', minWidth: 96, borderRadius: 20, padding: 14 },
 });

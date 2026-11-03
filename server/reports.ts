@@ -1,7 +1,7 @@
 import { loadSchedule, segmentsForDate, userTimeZone } from './attendance.ts';
 import type { Ctx } from './context.ts';
 import { all, one, type Row } from './db.ts';
-import { getSettings } from './settings.ts';
+import { getSettings, needsReviewSql } from './settings.ts';
 import { addDays, dateRange, localDate } from './time.ts';
 
 export type DayStatus = 'holiday' | 'off' | 'absent' | 'upcoming' | 'not_arrived' | 'present' | 'late' | 'incomplete' | 'in_progress';
@@ -166,7 +166,7 @@ export function dashboard(ctx: Ctx) {
     addDays(today, -7),
     ctx.now(),
   ).map((r) => ({ id: r.id, fullName: r.full_name, employeeNumber: r.employee_number, shiftId: r.shift_id, workDate: r.work_date, clockIn: r.effective_in_at, status: r.status }));
-  const pending = one(ctx.db, "SELECT COUNT(*) AS n FROM attendance_events WHERE verification_status IN ('pending_review', 'exception') AND reviewed_at IS NULL");
+  const pending = one(ctx.db, `SELECT COUNT(*) AS n FROM attendance_events WHERE ${needsReviewSql(settings)}`);
   const openExceptions = one(ctx.db, "SELECT COUNT(*) AS n FROM exception_requests WHERE status = 'open'");
   const corrections = recentAdjustments(ctx, null, 8);
   const alerts = all(

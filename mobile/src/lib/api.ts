@@ -1,7 +1,7 @@
 import Constants from 'expo-constants';
 import { File } from 'expo-file-system';
-import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
+import { deleteItem, getItem, setItem } from './storage';
 
 /**
  * Server address. Set EXPO_PUBLIC_API_URL (e.g. https://attendance.example.com) for real use.
@@ -17,8 +17,6 @@ function resolveBaseUrl(): string {
 export const BASE_URL = resolveBaseUrl();
 const USER_AGENT = `HadirMobile/1.0 (${Platform.OS})`;
 
-// Tokens live in the OS keychain/keystore, readable only while the device is unlocked.
-const STORE_OPTS = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 const SESSION_KEY = 'hadir.session';
 const DEVICE_KEY = 'hadir.device';
 
@@ -26,20 +24,20 @@ let sessionToken: string | null = null;
 let deviceToken: string | null = null;
 
 export async function loadTokens(): Promise<boolean> {
-  [sessionToken, deviceToken] = await Promise.all([SecureStore.getItemAsync(SESSION_KEY, STORE_OPTS), SecureStore.getItemAsync(DEVICE_KEY, STORE_OPTS)]);
+  [sessionToken, deviceToken] = await Promise.all([getItem(SESSION_KEY), getItem(DEVICE_KEY)]);
   return !!sessionToken;
 }
 
 export async function saveTokens(session: string, device: string): Promise<void> {
   sessionToken = session;
   deviceToken = device;
-  await Promise.all([SecureStore.setItemAsync(SESSION_KEY, session, STORE_OPTS), SecureStore.setItemAsync(DEVICE_KEY, device, STORE_OPTS)]);
+  await Promise.all([setItem(SESSION_KEY, session), setItem(DEVICE_KEY, device)]);
 }
 
 /** Forgets the session but keeps the device credential, so this phone stays the same "device". */
 export async function clearSession(): Promise<void> {
   sessionToken = null;
-  await SecureStore.deleteItemAsync(SESSION_KEY, STORE_OPTS);
+  await deleteItem(SESSION_KEY);
 }
 
 export class ApiError extends Error {
@@ -80,20 +78,31 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
 }
 
+// No request may spin forever: a stalled network turns into a "no connection" error the user can retry.
+const REQUEST_TIMEOUT_MS = 20_000;
+const UPLOAD_TIMEOUT_MS = 45_000;
+
 export async function api<T = any>(method: 'GET' | 'POST', path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<T> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
   let res: Response;
+  let text: string;
   try {
     res = await fetch(BASE_URL + '/api' + path, {
       method,
       headers: headers(body !== undefined ? { 'Content-Type': 'application/json', ...extraHeaders } : extraHeaders),
       body: body !== undefined ? JSON.stringify(body) : undefined,
       credentials: 'omit',
+      signal: abort.signal,
     });
+    text = await res.text();
   } catch {
     throw new ApiError(0, 'network');
+  } finally {
+    clearTimeout(timer);
   }
   try {
-    return parse(res.status, await res.text());
+    return parse(res.status, text);
   } catch (e) {
     if (e instanceof ApiError && e.status === 401 && e.code === 'unauthenticated') onUnauthorized?.();
     throw e;
@@ -106,16 +115,38 @@ export const post = <T = any>(path: string, body: unknown = {}, extraHeaders?: R
 /** Uploads the captured JPEG as the raw request body, bound to the scan session by its nonce. */
 export async function uploadSelfie(scanSessionId: string, nonce: string, fileUri: string): Promise<any> {
   const file = new File(fileUri);
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), UPLOAD_TIMEOUT_MS);
   let result;
   try {
     result = await file.upload(`${BASE_URL}/api/scan/${scanSessionId}/selfie`, {
       httpMethod: 'POST',
       headers: headers({ 'Content-Type': 'image/jpeg', 'X-Scan-Nonce': nonce }),
+      signal: abort.signal,
     });
   } catch {
     throw new ApiError(0, 'network');
+  } finally {
+    clearTimeout(timer);
   }
   return parse(result.status, result.body);
+}
+
+/** Rejects if the promise has not settled in time (used for camera and image steps). */
+export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout')), ms);
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
 }
 
 export function deleteFile(uri: string | null | undefined) {

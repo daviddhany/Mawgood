@@ -17,6 +17,9 @@ export const SETTINGS_SPEC = {
   scan_session_ttl_seconds: { type: 'int', default: 120, min: 30, max: 600 },
   min_event_interval_minutes: { type: 'int', default: 5, min: 1, max: 120 },
   outside_schedule_policy: { type: 'enum', default: 'flag', values: ['allow', 'flag', 'reject'] },
+  // auto: every valid scan counts as recorded; risk signals are shown to Admins but need no approval.
+  // manual: flagged scans and photo exceptions wait in the review queue.
+  scan_review_policy: { type: 'enum', default: 'auto', values: ['auto', 'manual'] },
   allow_selfie_exceptions: { type: 'bool', default: true },
   selfie_retention_days: { type: 'int', default: 30, min: 1, max: 365 },
   device_policy: { type: 'enum', default: 'flag', values: ['off', 'flag'] },
@@ -83,4 +86,11 @@ export function saveSettings(ctx: Ctx, patch: Partial<Settings>, actorId: string
       actorId,
     );
   }
+}
+
+/** SQL condition for scans that still need an Admin decision under the current review policy. */
+export function needsReviewSql(settings: Settings, alias = ''): string {
+  const p = alias ? `${alias}.` : '';
+  const statuses = settings.scan_review_policy === 'manual' ? "('pending_review', 'exception')" : "('pending_review')";
+  return `${p}verification_status IN ${statuses} AND ${p}reviewed_at IS NULL`;
 }

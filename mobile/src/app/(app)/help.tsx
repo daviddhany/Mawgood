@@ -41,8 +41,11 @@ export default function Help() {
   };
 
   return (
-    <Screen>
-      <H1>{t('help.title')}</H1>
+    <Screen edges={['top', 'bottom']}>
+      <Row style={{ justifyContent: 'space-between' }}>
+        <H1>{t('help.title')}</H1>
+        <Button kind="ghost" title={t('common.close')} onPress={() => router.back()} />
+      </Row>
       <Txt muted>{t('help.intro')}</Txt>
       <Card>
         <H2>{t('help.newRequest')}</H2>

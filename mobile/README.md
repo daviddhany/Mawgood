@@ -1,7 +1,6 @@
 # Hadir mobile (Expo)
 
-Native iOS/Android **employee** app: sign in, scan the workplace QR, take a live selfie, see
-status and history, send help requests. Admin, Super Admin and the QR kiosk stay on the web app.
+Native iOS/Android **employee** app with a pastel, light-only design in English and Arabic. It has three tabs: **Home** (one big scan button, today at a glance), **History**, and **Profile** (language, help requests, photo notice, password, sign out). Admin, Super Admin and the QR kiosk stay on the web app.
 
 Expo SDK 58 · Expo Router · `expo-camera` (QR + selfie) · `expo-secure-store` · `expo-location`
 · `expo-image-manipulator` · `expo-file-system`. English/Arabic strings are shared with the web
@@ -25,6 +24,10 @@ app (`../public/js/locales`), plus a few mobile-only ones in `src/lib/mobileStri
    address is shown under the sign-in form. To point it elsewhere set `EXPO_PUBLIC_API_URL`.
 
 Expo Go only allows plain `http://` in development. Production must use `https://`.
+
+## Web preview (design checks only)
+
+Press `w` in Metro, or open http://localhost:8081, with `DEV_CORS_ORIGINS=http://localhost:8081` in `../.env`. In the browser, tokens are kept in `sessionStorage` and the camera and upload steps don't work. Employees should use the native app or the main web app.
 
 ## How it differs from the web client
 

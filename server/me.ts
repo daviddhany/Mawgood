@@ -7,7 +7,7 @@ import { newId } from './crypto.ts';
 import { all, one, run, type Row } from './db.ts';
 import { getAuth, oneOf, requireAuth, str } from './http.ts';
 import { dailyRecords, summarize } from './reports.ts';
-import { getSettings } from './settings.ts';
+import { getSettings, needsReviewSql } from './settings.ts';
 import { addDays, isDate, localDate, zonedToMs } from './time.ts';
 
 export const REQUEST_CATEGORIES = ['missed_clock_out', 'forgot_scan', 'wrong_time', 'camera_problem', 'accessibility', 'device_replacement', 'other'] as const;
@@ -100,7 +100,7 @@ export function meRoutes(ctx: Ctx): Router {
       // Tells the app whether to ask for location (disclosed to the employee) when scanning.
       locationCheck: !!one(ctx.db, 'SELECT 1 FROM branches WHERE geofence_enabled = 1 AND active = 1 AND latitude IS NOT NULL'),
       selfieExempt: !!user.selfie_exempt,
-      pendingReviews: Number(one(ctx.db, "SELECT COUNT(*) AS n FROM attendance_events WHERE user_id = ? AND verification_status IN ('pending_review','exception') AND reviewed_at IS NULL", user.id)?.n ?? 0),
+      pendingReviews: Number(one(ctx.db, `SELECT COUNT(*) AS n FROM attendance_events WHERE user_id = ? AND ${needsReviewSql(settings)}`, user.id)?.n ?? 0),
     });
   });
 

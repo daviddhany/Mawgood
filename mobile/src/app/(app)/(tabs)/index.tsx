@@ -1,11 +1,12 @@
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { router } from 'expo-router';
-import { RefreshControl, ScrollView, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Badge, Button, Card, ErrorNotice, H1, H2, Loading, Notice, Row, StatusBadge, Txt } from '@/components/ui';
+import { Badge, Button, ErrorNotice, Loading, Notice, Row, StatusBadge, Txt } from '@/components/ui';
 import { get } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { useSession } from '@/lib/session';
-import { useColors } from '@/lib/theme';
+import { shadow, useColors } from '@/lib/theme';
 import { useLoad } from '@/lib/useLoad';
 
 export type Status = {
@@ -18,65 +19,113 @@ export type Status = {
 };
 
 export default function Home() {
-  const { t, fmtTime, fmtDateTime, fmtMinutes } = useI18n();
+  const { t, fmtTime, fmtMinutes, locale, timeZone } = useI18n();
   const { me } = useSession();
   const c = useColors();
   const { data: s, error, loading, reload } = useLoad(() => get<Status>('/me/status'));
   const clockedIn = s?.status === 'clocked_in';
   const isAdmin = me?.user.role !== 'employee';
+  const today = new Intl.DateTimeFormat(locale === 'ar' ? 'ar-EG' : 'en-GB', { timeZone, weekday: 'long', day: 'numeric', month: 'long' }).format(new Date());
+
+  const scan = () => router.push(me?.user.noticeAcknowledged ? '/scan' : { pathname: '/privacy', params: { next: 'scan' } });
+  const ring = clockedIn ? c.mint : c.lavender;
+  const core = clockedIn ? c.ok : c.primary;
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }} edges={['top']}>
-      <ScrollView contentContainerStyle={{ padding: 16, gap: 14 }} refreshControl={<RefreshControl refreshing={loading && !!s} onRefresh={reload} />}>
-        <H1>{t('home.greeting', { name: me?.user.fullName.split(' ')[0] ?? '' })}</H1>
+      <ScrollView contentContainerStyle={{ padding: 20, gap: 18 }} refreshControl={<RefreshControl refreshing={loading && !!s} onRefresh={reload} tintColor={c.primary} />}>
+        <View style={{ gap: 2 }}>
+          <Txt muted>{today}</Txt>
+          <Txt bold style={{ fontSize: 28, lineHeight: 34 }}>
+            {t('home.greeting', { name: me?.user.fullName.split(' ')[0] ?? '' })}
+          </Txt>
+        </View>
+
         {!me?.user.noticeAcknowledged ? (
-          <Notice tone="info">
-            <View style={{ gap: 10 }}>
-              <Txt color={c.info}>{t('home.noticeFirst')}</Txt>
-              <Button kind="secondary" title={t('home.readNotice')} onPress={() => router.push('/privacy')} />
-            </View>
-          </Notice>
+          <Pressable onPress={() => router.push('/privacy')} style={[styles.pill, { backgroundColor: c.butter }]} accessibilityRole="button">
+            <Ionicons name="information-circle" size={20} color={c.warn} />
+            <Txt small color={c.warn} style={{ flex: 1 }}>
+              {t('home.noticeFirst')}
+            </Txt>
+          </Pressable>
         ) : null}
-        {isAdmin ? <Notice tone="info">{t('mobile.adminOnWeb')}</Notice> : null}
+
         {error && !s ? <ErrorNotice error={error} onRetry={reload} /> : null}
         {!s && loading ? <Loading /> : null}
+
         {s ? (
           <>
-            <View style={{ borderRadius: 16, padding: 20, gap: 10, alignItems: 'center', backgroundColor: clockedIn ? c.okSoft : c.surface, borderWidth: clockedIn ? 0 : 1, borderColor: c.border }} accessibilityLiveRegion="polite">
-              <Txt center bold color={clockedIn ? c.ok : c.text} style={{ fontSize: 22, lineHeight: 28 }}>
-                {clockedIn ? t('home.clockedIn') : t('home.clockedOut')}
-              </Txt>
-              {clockedIn && s.openShift ? (
-                <Txt center muted>
-                  {t('home.since', { time: fmtTime(s.openShift.since), branch: s.openShift.branchName ?? '' })}
+            {/* One big, obvious action. */}
+            <View style={{ alignItems: 'center', gap: 14, paddingVertical: 8 }}>
+              <Pressable
+                onPress={scan}
+                accessibilityRole="button"
+                accessibilityLabel={clockedIn ? t('home.scanOut') : t('home.scanIn')}
+                style={({ pressed }) => [styles.ring, { backgroundColor: ring, transform: [{ scale: pressed ? 0.97 : 1 }] }]}
+              >
+                <View style={[styles.core, shadow, { backgroundColor: core }]}>
+                  <Ionicons name={clockedIn ? 'log-out-outline' : 'scan-outline'} size={56} color="#fff" />
+                  <Txt center bold color="#fff" style={{ fontSize: 17, marginTop: 6 }}>
+                    {clockedIn ? t('event.clock_out') : t('event.clock_in')}
+                  </Txt>
+                </View>
+              </Pressable>
+              <View style={[styles.pill, { backgroundColor: clockedIn ? c.mint : c.surface2 }]} accessibilityLiveRegion="polite">
+                <View style={[styles.dot, { backgroundColor: clockedIn ? c.ok : c.muted }]} />
+                <Txt bold color={clockedIn ? c.ok : c.text}>
+                  {clockedIn && s.openShift ? t('home.since', { time: fmtTime(s.openShift.since), branch: s.openShift.branchName ?? '' }) : t('home.clockedOut')}
                 </Txt>
-              ) : s.lastEvent ? (
-                <Txt center muted>
-                  {t('home.lastEvent', { event: t(`event.${s.lastEvent.eventType}`), time: fmtDateTime(s.lastEvent.serverTime) })}
-                </Txt>
-              ) : null}
-              <View style={{ alignSelf: 'stretch' }}>
-                <Button big title={clockedIn ? t('home.scanOut') : t('home.scanIn')} onPress={() => router.push(me?.user.noticeAcknowledged ? '/scan' : { pathname: '/privacy', params: { next: 'scan' } })} />
               </View>
+              <Txt small muted center>
+                {clockedIn ? t('mobile.tapToScanOut') : t('mobile.tapToScanIn')}
+              </Txt>
             </View>
+
             {s.pendingReviews ? <Notice tone="warn">{t('home.pendingReviews', { n: s.pendingReviews })}</Notice> : null}
-            <Card>
-              <H2>{t('home.today')}</H2>
-              {s.today.scheduled.length ? (
-                <Txt>{t('home.scheduled', { list: s.today.scheduled.map((x) => `${fmtTime(x.start)}–${fmtTime(x.end)}`).join(', ') })}</Txt>
-              ) : (
-                <Txt muted>{t(`home.noShift.${s.today.status === 'holiday' ? 'holiday' : 'off'}`)}</Txt>
-              )}
-              <Row>
+
+            {/* Today at a glance */}
+            <View style={[styles.today, shadow, { backgroundColor: c.surface }]}>
+              <Row style={{ justifyContent: 'space-between' }}>
+                <Txt bold style={{ fontSize: 18 }}>
+                  {t('home.today')}
+                </Txt>
                 <StatusBadge status={s.today.status} />
-                {s.today.workedMinutes ? <Txt small>{t('home.worked', { time: fmtMinutes(s.today.workedMinutes) })}</Txt> : null}
-                {s.today.lateMinutes ? <Badge label={t('home.lateBy', { n: s.today.lateMinutes })} tone="warn" /> : null}
               </Row>
-            </Card>
-            <Button kind="secondary" title={t('home.reportProblem')} onPress={() => router.push('/help')} />
+              <Row wrap={false} style={{ gap: 10 }}>
+                <View style={[styles.tile, { backgroundColor: c.lavender }]}>
+                  <Txt small muted>
+                    {t('mobile.shift')}
+                  </Txt>
+                  <Txt bold>{s.today.scheduled.length ? s.today.scheduled.map((x) => `${fmtTime(x.start)}–${fmtTime(x.end)}`).join(', ') : '—'}</Txt>
+                </View>
+                <View style={[styles.tile, { backgroundColor: c.mint }]}>
+                  <Txt small muted>
+                    {t('summary.worked')}
+                  </Txt>
+                  <Txt bold>{fmtMinutes(s.today.workedMinutes)}</Txt>
+                </View>
+              </Row>
+              {s.today.lateMinutes ? <Badge label={t('home.lateBy', { n: s.today.lateMinutes })} tone="warn" /> : null}
+            </View>
+
+            {isAdmin ? (
+              <Txt small muted center>
+                {t('mobile.adminOnWeb')}
+              </Txt>
+            ) : null}
+            <Button kind="ghost" title={t('home.reportProblem')} onPress={() => router.push('/help')} />
           </>
         ) : null}
       </ScrollView>
     </SafeAreaView>
   );
 }
+
+const styles = StyleSheet.create({
+  ring: { width: 232, height: 232, borderRadius: 116, alignItems: 'center', justifyContent: 'center' },
+  core: { width: 184, height: 184, borderRadius: 92, alignItems: 'center', justifyContent: 'center' },
+  pill: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 999 },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  today: { borderRadius: 24, padding: 18, gap: 12 },
+  tile: { flex: 1, borderRadius: 18, padding: 12, gap: 4 },
+});

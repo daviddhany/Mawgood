@@ -1,27 +1,14 @@
 import { useState } from 'react';
-import { View } from 'react-native';
-import { Badge, Button, Card, Empty, ErrorNotice, H1, Loading, Row, Screen, Stat, StatusBadge, Txt } from '@/components/ui';
+import { Pressable, StyleSheet, View } from 'react-native';
+import { Badge, Empty, ErrorNotice, H1, Loading, Row, Screen, Stat, StatusBadge, Txt } from '@/components/ui';
 import { get } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { useColors } from '@/lib/theme';
+import { shadow, useColors } from '@/lib/theme';
 import { useLoad } from '@/lib/useLoad';
 
-type Shift = {
-  id: string;
-  clockIn: number | null;
-  clockOut: number | null;
-  originalClockIn: number | null;
-  originalClockOut: number | null;
-  status: string;
-  adjusted: boolean;
-  outsideSchedule: boolean;
-  earlyLeaveMinutes: number;
-  inVerification: string | null;
-  outVerification: string | null;
-};
-type Day = { date: string; status: string; scheduled: { start: number; end: number }[]; shifts: Shift[]; workedMinutes: number; lateMinutes: number };
-type Attendance = { from: string; to: string; days: Day[]; summary: { workedMinutes: number; presentDays: number; lateDays: number; absentDays: number; incompleteShifts: number } };
-type Ev = { id: string; eventType: string; serverTime: number; verificationStatus: string; shiftId: string; review: { decision: string; reason: string | null; reviewerName: string } | null };
+type Shift = { id: string; clockIn: number | null; clockOut: number | null; status: string; adjusted: boolean; earlyLeaveMinutes: number; inVerification: string | null; outVerification: string | null };
+type Day = { date: string; status: string; shifts: Shift[]; workedMinutes: number; lateMinutes: number };
+type Attendance = { days: Day[]; summary: { workedMinutes: number; presentDays: number; lateDays: number; absentDays: number; incompleteShifts: number } };
 
 const RANGES = [7, 14, 30] as const;
 
@@ -35,90 +22,79 @@ function minusDays(date: string, n: number) {
 }
 
 export default function History() {
-  const { t, fmtTime, fmtDate, fmtMinutes, timeZone } = useI18n();
+  const { t, fmtTime, fmtDate, fmtMinutes, timeZone, row } = useI18n();
   const c = useColors();
-  const [days, setDays] = useState<(typeof RANGES)[number]>(14);
+  const [days, setDays] = useState<(typeof RANGES)[number]>(7);
   const { data, error, loading, reload } = useLoad(async () => {
     const to = todayIso(timeZone);
-    const from = minusDays(to, days - 1);
-    const q = `?from=${from}&to=${to}`;
-    const [att, ev] = await Promise.all([get<Attendance>(`/me/attendance${q}`), get<{ events: Ev[] }>(`/me/events${q}`)]);
-    return { att, events: ev.events };
+    return get<Attendance>(`/me/attendance?from=${minusDays(to, days - 1)}&to=${to}`);
   }, [days, timeZone]);
-
-  const visible = data?.att.days.filter((d) => d.status !== 'off' || d.shifts.length) ?? [];
+  const visible = data?.days.filter((d) => d.status !== 'off' || d.shifts.length) ?? [];
 
   return (
     <Screen>
       <H1>{t('history.title')}</H1>
-      <Row>
-        {RANGES.map((n) => (
-          <Button key={n} kind={n === days ? 'primary' : 'secondary'} title={`${n}`} onPress={() => setDays(n)} />
-        ))}
-      </Row>
+
+      {/* Segmented range picker */}
+      <View style={[styles.segment, { backgroundColor: c.surface2, flexDirection: row }]} accessibilityRole="tablist">
+        {RANGES.map((n) => {
+          const on = n === days;
+          return (
+            <Pressable key={n} onPress={() => setDays(n)} accessibilityRole="tab" accessibilityState={{ selected: on }} style={[styles.segmentItem, on && [{ backgroundColor: c.surface }, shadow]]}>
+              <Txt center small bold={on} color={on ? c.primary : c.muted}>
+                {t('mobile.lastDays', { n })}
+              </Txt>
+            </Pressable>
+          );
+        })}
+      </View>
+
       {error ? <ErrorNotice error={error} onRetry={reload} /> : null}
       {loading && !data ? <Loading /> : null}
       {data ? (
         <>
           <Row>
-            <Stat label={t('summary.worked')} value={fmtMinutes(data.att.summary.workedMinutes)} />
-            <Stat label={t('summary.present')} value={data.att.summary.presentDays} />
-            <Stat label={t('summary.late')} value={data.att.summary.lateDays} tone={data.att.summary.lateDays ? 'warn' : undefined} />
-            <Stat label={t('summary.absent')} value={data.att.summary.absentDays} tone={data.att.summary.absentDays ? 'bad' : undefined} />
-            <Stat label={t('summary.incomplete')} value={data.att.summary.incompleteShifts} tone={data.att.summary.incompleteShifts ? 'bad' : undefined} />
+            <Stat label={t('summary.worked')} value={fmtMinutes(data.summary.workedMinutes)} bg={c.lavender} />
+            <Stat label={t('summary.present')} value={data.summary.presentDays} bg={c.mint} />
+            <Stat label={t('summary.late')} value={data.summary.lateDays} tone={data.summary.lateDays ? 'warn' : undefined} bg={c.peach} />
           </Row>
           {!visible.length ? <Empty text={t('history.empty')} /> : null}
           {visible.map((d) => (
-            <Card key={d.date}>
-              <Row>
+            <View key={d.date} style={[styles.day, shadow, { backgroundColor: c.surface }]}>
+              <Row style={{ justifyContent: 'space-between' }}>
                 <Txt bold>{fmtDate(d.date)}</Txt>
                 <StatusBadge status={d.status} />
-                {d.workedMinutes ? <Txt small muted>{fmtMinutes(d.workedMinutes)}</Txt> : null}
-                {d.lateMinutes ? <Badge label={t('home.lateBy', { n: d.lateMinutes })} tone="warn" /> : null}
               </Row>
-              {d.shifts.map((s) => {
-                const evs = data.events.filter((e) => e.shiftId === s.id);
-                const punch = (type: 'clock_in' | 'clock_out', time: number | null, original: number | null, verification: string | null) => {
-                  const ev = evs.find((e) => e.eventType === type);
-                  return (
-                    <View style={{ gap: 4 }}>
-                      <Row>
-                        <Txt small muted style={{ minWidth: 80 }}>
-                          {t(`event.${type}`)}
-                        </Txt>
-                        <Txt bold>{fmtTime(time)}</Txt>
-                        {original !== null && original !== time ? (
-                          <Txt small muted style={{ textDecorationLine: 'line-through' }}>
-                            {fmtTime(original)}
-                          </Txt>
-                        ) : null}
-                        {verification ? <StatusBadge status={verification} /> : null}
-                      </Row>
-                      {ev?.review?.reason ? (
-                        <Txt small muted>
-                          {t('shift.reviewedBy', { name: ev.review.reviewerName, reason: ev.review.reason })}
-                        </Txt>
-                      ) : null}
-                    </View>
-                  );
-                };
-                return (
-                  <View key={s.id} style={{ gap: 6, borderTopWidth: 1, borderColor: c.border, paddingTop: 8 }}>
-                    {punch('clock_in', s.clockIn, s.originalClockIn, s.inVerification)}
-                    {punch('clock_out', s.clockOut, s.originalClockOut, s.outVerification)}
-                    <Row>
-                      {s.status !== 'closed' ? <StatusBadge status={s.status} /> : null}
-                      {s.outsideSchedule ? <Badge label={t('flag.outside_schedule')} tone="warn" /> : null}
-                      {s.earlyLeaveMinutes ? <Badge label={t('shift.earlyLeave', { n: s.earlyLeaveMinutes })} tone="warn" /> : null}
-                      {s.adjusted ? <Badge label={t('shift.adjusted')} tone="info" /> : null}
-                    </Row>
-                  </View>
-                );
-              })}
-            </Card>
+              {d.shifts.map((s) => (
+                <Row key={s.id} style={{ justifyContent: 'space-between' }}>
+                  <Txt>{t('mobile.inOut', { in: fmtTime(s.clockIn), out: fmtTime(s.clockOut) })}</Txt>
+                  <Row>
+                    {s.adjusted ? <Badge label={t('shift.adjusted')} tone="info" /> : null}
+                    {s.inVerification === 'rejected' || s.outVerification === 'rejected' ? <StatusBadge status="rejected" /> : null}
+                    {s.status === 'missed_clock_out' ? <StatusBadge status="missed_clock_out" /> : null}
+                  </Row>
+                </Row>
+              ))}
+              {d.workedMinutes || d.lateMinutes ? (
+                <Row>
+                  {d.workedMinutes ? (
+                    <Txt small muted>
+                      {t('home.worked', { time: fmtMinutes(d.workedMinutes) })}
+                    </Txt>
+                  ) : null}
+                  {d.lateMinutes ? <Badge label={t('home.lateBy', { n: d.lateMinutes })} tone="warn" /> : null}
+                </Row>
+              ) : null}
+            </View>
           ))}
         </>
       ) : null}
     </Screen>
   );
 }
+
+const styles = StyleSheet.create({
+  segment: { borderRadius: 999, padding: 4, gap: 4 },
+  segmentItem: { flex: 1, borderRadius: 999, paddingVertical: 10 },
+  day: { borderRadius: 22, padding: 16, gap: 8 },
+});

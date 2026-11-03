@@ -317,7 +317,7 @@ export async function scan() {
     const retryable = ['qr_expired', 'qr_invalid', 'qr_used', 'qr_reused', 'scan_session_expired', 'state_changed', 'scan_session_mismatch', 'network', 'scan_session_not_found', 'rate_limited'].includes(code);
     let detail = errorMessage(error);
     if (code === 'repeated_scan' && error.extra?.lastEventAt) {
-      detail = t('error.repeated_scan_detail', { event: t(`event.${error.extra.lastEventType}`), time: fmtTime(error.extra.lastEventAt) });
+      detail = t('error.repeated_scan_detail', { event: t(`event.${error.extra.lastEventType}`), time: fmtTime(error.extra.lastEventAt), next: fmtTime(error.extra.nextAllowedAt) });
     }
     mount(
       root,

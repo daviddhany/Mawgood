@@ -31,6 +31,105 @@ function personLink(id, name) {
   return link(`/admin/people/${id}`, name);
 }
 
+// ---------- Attendance feed (name, time and photo side by side) ----------
+
+function initials(name) {
+  return (name || '?')
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0])
+    .join('')
+    .toUpperCase();
+}
+
+/** One scan: photo + name + time, no click needed. Each photo load is audited on the server. */
+export function feedCard(e, onChanged) {
+  const photo = e.selfieId
+    ? h('img', { class: 'feed-photo', src: `/api/admin/selfies/${e.selfieId}`, alt: `${e.employeeName} · ${fmtTime(e.serverTime)}`, loading: 'lazy', decoding: 'async' })
+    : h('div', { class: 'feed-photo feed-photo-empty', 'aria-hidden': 'true' }, h('span', null, initials(e.employeeName)), h('small', null, e.hasSelfie ? t('feed.photoHidden') : t('feed.noPhoto')));
+  const isIn = e.eventType === 'clock_in';
+  const rejected = e.verificationStatus === 'rejected';
+  const flags = e.riskFlags.filter((f) => FLAG_KEYS.includes(f));
+  return h(
+    'li',
+    { class: `feed-card ${rejected ? 'is-rejected' : ''}`, dataset: { id: e.id } },
+    photo,
+    h(
+      'div',
+      { class: 'feed-body' },
+      h('div', { class: 'feed-name' }, personLink(e.userId, e.employeeName)),
+      h('div', { class: 'feed-meta' }, [e.employeeNumber, e.department, e.branchName].filter(Boolean).join(' · ')),
+      h('div', { class: 'feed-when' }, h('span', { class: `feed-type ${isIn ? 'in' : 'out'}` }, t(`event.${e.eventType}`)), h('span', { class: 'feed-time' }, fmtTime(e.serverTime))),
+      rejected ? badge(t('feed.rejected'), 'bad') : null,
+      e.exceptionCategory ? h('div', { class: 'small muted' }, `${t(`exception.${e.exceptionCategory}`)}${e.exceptionNote ? ': ' + e.exceptionNote : ''}`) : null,
+      flags.length ? h('div', { class: 'flags' }, flags.map((f) => badge(t(`flag.${f}`), 'warn'))) : null,
+      !rejected && !e.isOwn
+        ? h(
+            'button',
+            {
+              class: 'btn btn-small btn-ghost feed-reject',
+              onclick: () =>
+                formModal(t('feed.rejectTitle'), [{ name: 'reason', label: t('common.reason'), type: 'textarea', required: true, min: 5, hint: t('feed.rejectHint') }], async (v) => {
+                  await post(`/admin/events/${e.id}/review`, { decision: 'rejected', reason: v.reason });
+                  toast(t('review.saved'), 'ok');
+                  onChanged?.();
+                }),
+            },
+            t('feed.reject'),
+          )
+        : null,
+    ),
+  );
+}
+
+export async function attendanceFeed() {
+  const today = todayIn(state.me.org.timezone);
+  let date = today;
+  let newest = 0;
+  const list = h('ul', { class: 'feed' });
+  const count = h('span', { class: 'muted small' });
+  const live = h('span', { class: 'live-dot', hidden: true }, t('feed.live'));
+  const body = h('div');
+  let total = 0;
+
+  const loadAll = () =>
+    load(body, async () => {
+      const data = await get(`/admin/feed${qs({ date })}`);
+      total = data.items.length;
+      newest = data.items.reduce((m, i) => Math.max(m, i.serverTime), 0);
+      count.textContent = t('feed.count', { n: total });
+      mount(list, data.items.map((e) => feedCard(e, loadAll)));
+      return data.items.length ? list : empty(t('feed.empty'));
+    });
+
+  // While viewing today, quietly add new scans to the top without reloading existing photos.
+  const timer = setInterval(async () => {
+    if (date !== today || document.hidden) return;
+    try {
+      const data = await get(`/admin/feed${qs({ date, after: newest || undefined })}`);
+      if (!data.items.length) return;
+      if (!total) return loadAll();
+      newest = data.items.reduce((m, i) => Math.max(m, i.serverTime), newest);
+      total += data.items.length;
+      count.textContent = t('feed.count', { n: total });
+      list.prepend(...data.items.map((e) => feedCard(e, loadAll)));
+    } catch {
+      /* next tick retries */
+    }
+  }, 15000);
+  state.cleanup = () => clearInterval(timer);
+
+  const picker = h('input', { type: 'date', value: date, max: today, 'aria-label': t('help.date') });
+  picker.addEventListener('change', () => {
+    date = picker.value || today;
+    live.hidden = date !== today;
+    loadAll();
+  });
+  live.hidden = false;
+  loadAll();
+  return h('div', { class: 'stack' }, h('div', { class: 'page-head' }, h('h1', null, t('feed.title')), h('div', { class: 'row' }, live, count, picker)), h('p', { class: 'muted' }, t('feed.intro')), body);
+}
+
 // ---------- Dashboard ----------
 
 export async function dashboard() {
@@ -43,6 +142,12 @@ export async function dashboard() {
     a.append(...inner);
     return a;
   };
+  const latest = h('div');
+  load(latest, async () => {
+    const feed = await get('/admin/feed');
+    if (!feed.items.length) return empty(t('feed.empty'));
+    return h('ul', { class: 'feed feed-compact' }, feed.items.slice(0, 6).map((e) => feedCard(e)));
+  });
   const peopleList = (rows, extra) =>
     rows.length ? h('ul', { class: 'mini-list' }, rows.slice(0, 12).map((r) => h('li', null, personLink(r.id, r.fullName), h('span', { class: 'muted small' }, extra(r))))) : empty(t('common.none'));
   return h(
@@ -61,6 +166,7 @@ export async function dashboard() {
       stat(t('dash.pendingReviews'), c.pendingReviews, c.pendingReviews ? 'warn' : '', '/admin/reviews'),
       stat(t('dash.openExceptions'), c.openExceptions, c.openExceptions ? 'warn' : '', '/admin/exceptions'),
     ),
+    h('section', { class: 'card' }, h('div', { class: 'page-head' }, h('h2', null, t('dash.latestScans')), link('/admin/attendance', t('common.viewAll'), { class: 'small' })), latest),
     h(
       'div',
       { class: 'grid' },
@@ -308,7 +414,7 @@ export async function reviews() {
   const refresh = () =>
     load(list, async () => {
       const data = await get(`/admin/reviews${qs({ status: mode })}`);
-      if (!data.items.length) return empty(mode === 'pending' ? t('review.emptyPending') : t('common.none'));
+      if (!data.items.length) return empty(mode !== 'pending' ? t('common.none') : data.reviewPolicy === 'auto' ? t('review.autoMode') : t('review.emptyPending'));
       return h(
         'ul',
         { class: 'review-list' },

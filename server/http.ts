@@ -105,7 +105,7 @@ export function csrfGuard(ctx: Ctx): RequestHandler {
   return (req, _res, next) => {
     if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
     const origin = req.headers.origin;
-    if (origin && origin !== ctx.config.appOrigin) throw new HttpError(403, 'bad_origin', 'Request blocked.');
+    if (origin && origin !== ctx.config.appOrigin && !ctx.config.devCorsOrigins.includes(origin)) throw new HttpError(403, 'bad_origin', 'Request blocked.');
     const auth = maybeAuth(req);
     // Login and display pairing replace any existing session, so they rely on SameSite + Origin.
     const exempt = req.path === '/auth/login' || req.path === '/display/pair';
@@ -175,6 +175,26 @@ export function securityHeaders(ctx: Ctx): RequestHandler {
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=(), payment=(), usb=()');
     if (ctx.config.secureCookies) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    next();
+  };
+}
+
+/**
+ * Development-only CORS for Expo web previews. Only origins listed in DEV_CORS_ORIGINS get headers,
+ * cookies are never allowed cross-origin, and loadConfig refuses this setting in production.
+ */
+export function devCors(ctx: Ctx): RequestHandler {
+  return (req, res, next) => {
+    const origin = req.headers.origin;
+    if (!origin || !ctx.config.devCorsOrigins.includes(origin)) return next();
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Hadir-Client, X-Device-Token, X-Scan-Nonce');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
     next();
   };
 }
