@@ -46,7 +46,7 @@ test('every server error code has a user-facing message', () => {
 test('dynamic key families are complete', () => {
   const families: Record<string, string[]> = {
     status: ['captured', 'approved', 'pending_review', 'exception', 'rejected', 'present', 'late', 'absent', 'incomplete', 'in_progress', 'not_arrived', 'holiday', 'off', 'upcoming', 'open', 'closed', 'missed_clock_out', 'active', 'deactivated', 'trusted', 'pending', 'revoked', 'high', 'medium', 'low'],
-    flag: ['untrusted_device', 'other_branch', 'outside_schedule', 'location_outside', 'location_low_accuracy', 'location_unavailable', 'implausible_travel', 'recent_failed_scans'],
+    flag: ['untrusted_device', 'other_branch', 'outside_schedule', 'location_outside', 'location_low_accuracy', 'location_unavailable', 'implausible_travel', 'recent_failed_scans', 'location_mocked'],
     request: ['missed_clock_out', 'forgot_scan', 'wrong_time', 'camera_problem', 'accessibility', 'device_replacement', 'other'],
     exception: ['camera_denied', 'camera_unavailable', 'capture_failed', 'accessibility', 'other', 'standing_exemption'],
     alert: ['account_locked', 'repeated_failed_scans', 'new_device', 'shared_device', 'implausible_travel', 'outside_geofence', 'repeated_failed_mfa'],

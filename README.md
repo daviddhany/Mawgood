@@ -160,7 +160,7 @@ screen*, then open `/display` on the screen and enter the one-time code.
 > reverse proxy (below), a tunnel, or `TLS_CERT_FILE`/`TLS_KEY_FILE` with a locally trusted cert
 > (e.g. `mkcert`).
 
-**Tests** (62 tests: QR, scan binding, rules, access control, corrections/audit, retention,
+**Tests** (68 tests, incl. the mobile Bearer-token path: QR, scan binding, rules, access control, corrections/audit, retention,
 auth/MFA, camera error handling, i18n completeness):
 
 ```bash
@@ -262,6 +262,13 @@ are created or stored. If an organisation wants to consider them, treat it as a 
 - Only proceed after a separate approval and review; keep templates encrypted, separate from
   selfies, and never use them for any other purpose. Passkeys (WebAuthn) are a better first step
   for stronger, privacy-preserving device-bound sign-in.
+
+## Mobile app (Expo)
+
+`mobile/` contains a native iOS/Android employee app built with Expo SDK 58. It uses the same API:
+it signs in with the `X-Hadir-Client: mobile` header and receives a Bearer session token and a
+device token, both kept in the phone's secure storage instead of cookies. See
+[mobile/README.md](mobile/README.md) for running it with Expo Go and for production builds.
 
 ## API overview
 

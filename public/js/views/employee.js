@@ -61,7 +61,7 @@ export async function home() {
 
 // ---------- Scan + selfie flow ----------
 
-const FLAG_KEYS = ['untrusted_device', 'other_branch', 'outside_schedule', 'location_outside', 'location_low_accuracy', 'location_unavailable', 'implausible_travel', 'recent_failed_scans'];
+const FLAG_KEYS = ['untrusted_device', 'other_branch', 'outside_schedule', 'location_outside', 'location_low_accuracy', 'location_unavailable', 'implausible_travel', 'recent_failed_scans', 'location_mocked'];
 
 export async function scan() {
   if (!state.me.user.noticeAcknowledged) {

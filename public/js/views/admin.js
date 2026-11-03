@@ -25,7 +25,7 @@ import {
 import { attendanceView } from './employee.js';
 import { superProfileTools } from './super.js';
 
-const FLAG_KEYS = ['untrusted_device', 'other_branch', 'outside_schedule', 'location_outside', 'location_low_accuracy', 'location_unavailable', 'implausible_travel', 'recent_failed_scans'];
+const FLAG_KEYS = ['untrusted_device', 'other_branch', 'outside_schedule', 'location_outside', 'location_low_accuracy', 'location_unavailable', 'implausible_travel', 'recent_failed_scans', 'location_mocked'];
 
 function personLink(id, name) {
   return link(`/admin/people/${id}`, name);

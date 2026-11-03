@@ -25,7 +25,7 @@ function recordScanFailure(ctx: Ctx, auth: Auth, reason: string, settings: Setti
   }
 }
 
-type LocationInput = { lat?: unknown; lng?: unknown; accuracy?: unknown } | undefined;
+type LocationInput = { lat?: unknown; lng?: unknown; accuracy?: unknown; mocked?: unknown } | undefined;
 
 function evaluateLocation(branch: Row, loc: LocationInput, settings: Settings) {
   if (!branch.geofence_enabled || branch.latitude === null || branch.longitude === null) {
@@ -40,11 +40,13 @@ function evaluateLocation(branch: Row, loc: LocationInput, settings: Settings) {
   // Only the distance and accuracy are stored, never the raw coordinates.
   const distance = Math.round(haversineMeters(lat, lng, branch.latitude, branch.longitude));
   const acc = Math.round(accuracy);
-  if (acc > settings.location_max_accuracy_m) return { status: 'low_accuracy', distance, accuracy: acc, flags: ['location_low_accuracy'] };
+  // The native app passes the OS 'mocked location' indicator. It is a hint only: absent on many devices.
+  const mocked = loc.mocked === true ? ['location_mocked'] : [];
+  if (acc > settings.location_max_accuracy_m) return { status: 'low_accuracy', distance, accuracy: acc, flags: ['location_low_accuracy', ...mocked] };
   if (distance - Math.min(acc, branch.geofence_radius_m) > branch.geofence_radius_m) {
-    return { status: 'outside', distance, accuracy: acc, flags: ['location_outside'] };
+    return { status: 'outside', distance, accuracy: acc, flags: ['location_outside', ...mocked] };
   }
-  return { status: 'inside', distance, accuracy: acc, flags: [] };
+  return { status: mocked.length ? 'mocked' : 'inside', distance, accuracy: acc, flags: mocked };
 }
 
 function implausibleTravel(ctx: Ctx, userId: string, branch: Row, settings: Settings): boolean {

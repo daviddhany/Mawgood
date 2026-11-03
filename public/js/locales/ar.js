@@ -147,6 +147,7 @@ export const ar = {
   'flag.location_unavailable': 'لم تتم مشاركة الموقع',
   'flag.implausible_travel': 'وقت تنقل غير منطقي بين الفروع',
   'flag.recent_failed_scans': 'عدة محاولات مسح فاشلة قبل ذلك مباشرة',
+  'flag.location_mocked': 'أبلغ الجهاز عن موقع مُحاكى',
 
   'event.clock_in': 'حضور',
   'event.clock_out': 'انصراف',

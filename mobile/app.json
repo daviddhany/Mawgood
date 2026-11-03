@@ -1,0 +1,55 @@
+{
+  "expo": {
+    "name": "Hadir",
+    "slug": "hadir",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": false,
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-status-bar",
+      "expo-secure-store",
+      "expo-splash-screen",
+      "expo-router",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Hadir uses the camera to scan your workplace attendance code and take a selfie for each clock-in and clock-out.",
+          "recordAudioAndroid": false,
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Hadir checks your distance from your workplace once when you scan, if your employer has turned this on. Only the distance is stored."
+        }
+      ]
+    ],
+    "scheme": "hadir",
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

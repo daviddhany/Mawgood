@@ -3,7 +3,9 @@ import { raiseAlert } from './audit.ts';
 import type { Ctx } from './context.ts';
 import { newId, randomToken, sha256 } from './crypto.ts';
 import { one, run, type Row } from './db.ts';
-import { cookieNames, cookies, setCookie } from './http.ts';
+import { cookieNames, cookies, isMobileClient, maybeAuth, setCookie } from './http.ts';
+
+const DEVICE_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 
 /**
  * "Trusted device" = a random credential this app generates and stores in an HttpOnly cookie.
@@ -11,9 +13,14 @@ import { cookieNames, cookies, setCookie } from './http.ts';
  * We never read MAC addresses or build invasive fingerprints.
  */
 export function ensureDeviceToken(ctx: Ctx, req: Request, res: Response): string {
+  if (isMobileClient(req)) {
+    // The mobile app keeps its device credential in the OS secure store and sends it as a header.
+    const sent = req.headers['x-device-token'];
+    return typeof sent === 'string' && DEVICE_TOKEN_RE.test(sent) ? sent : randomToken(32);
+  }
   const name = cookieNames(ctx).device;
   let token = cookies(req)[name];
-  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
+  if (!token || !DEVICE_TOKEN_RE.test(token)) {
     token = randomToken(32);
     cookies(req)[name] = token;
   }
@@ -24,6 +31,8 @@ export function ensureDeviceToken(ctx: Ctx, req: Request, res: Response): string
 
 export function deviceLabel(ua: string | undefined): string {
   if (!ua) return 'Unknown browser';
+  const app = /HadirMobile\/[\d.]+ \((ios|android)\)/i.exec(ua);
+  if (app) return `Hadir app on ${app[1].toLowerCase() === 'ios' ? 'iOS' : 'Android'}`;
   const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
   const os = /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : 'Unknown OS';
   return `${browser} on ${os}`;
@@ -68,7 +77,8 @@ export function registerDevice(ctx: Ctx, user: Row, token: string, ua: string | 
 }
 
 export function currentDevice(ctx: Ctx, req: Request, userId: string): Row | undefined {
-  const token = cookies(req)[cookieNames(ctx).device];
+  const header = req.headers['x-device-token'];
+  const token = maybeAuth(req)?.via === 'bearer' ? (typeof header === 'string' ? header : undefined) : cookies(req)[cookieNames(ctx).device];
   if (!token) return undefined;
   return one(ctx.db, 'SELECT * FROM devices WHERE user_id = ? AND token_hash = ?', userId, sha256(token));
 }

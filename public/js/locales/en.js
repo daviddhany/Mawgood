@@ -147,6 +147,7 @@ export const en = {
   'flag.location_unavailable': 'Location not shared',
   'flag.implausible_travel': 'Unlikely travel time between branches',
   'flag.recent_failed_scans': 'Several failed scans just before',
+  'flag.location_mocked': 'Device reported a simulated location',
 
   'event.clock_in': 'Clock in',
   'event.clock_out': 'Clock out',

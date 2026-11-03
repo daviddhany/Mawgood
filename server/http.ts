@@ -7,7 +7,7 @@ import { one, run, type Row } from './db.ts';
 import { getSettings } from './settings.ts';
 
 export type Role = 'employee' | 'admin' | 'super_admin';
-export type Auth = { session: Row; user: Row; actor: Actor };
+export type Auth = { session: Row; user: Row; actor: Actor; via: 'cookie' | 'bearer' };
 
 export function cookieNames(ctx: Ctx) {
   const p = ctx.config.secureCookies ? '__Host-' : '';
@@ -57,14 +57,29 @@ export function getAuth(req: Request): Auth {
   return a;
 }
 
+/** The native app identifies itself so the server uses header tokens instead of browser cookies. */
+export function isMobileClient(req: Request): boolean {
+  return req.headers['x-hadir-client'] === 'mobile';
+}
+
+function bearerToken(req: Request): string | undefined {
+  const h = req.headers.authorization;
+  const m = typeof h === 'string' ? /^Bearer ([A-Za-z0-9_-]{43})$/.exec(h) : null;
+  return m?.[1];
+}
+
 export function maybeAuth(req: Request): Auth | undefined {
   return (req as any).auth;
 }
 
-/** Resolves the server-side session from the cookie. Expired/revoked sessions are ignored. */
+/**
+ * Resolves the server-side session from a Bearer token (mobile app) or the session cookie (web).
+ * Expired/revoked sessions are ignored.
+ */
 export function sessionLoader(ctx: Ctx): RequestHandler {
   return (req, _res, next) => {
-    const token = cookies(req)[cookieNames(ctx).session];
+    const bearer = bearerToken(req);
+    const token = bearer ?? cookies(req)[cookieNames(ctx).session];
     if (!token) return next();
     const session = one(ctx.db, 'SELECT * FROM sessions WHERE token_hash = ? AND revoked_at IS NULL', sha256(token));
     if (!session) return next();
@@ -80,7 +95,7 @@ export function sessionLoader(ctx: Ctx): RequestHandler {
       return next();
     }
     if (now - session.last_seen_at > 30_000) run(ctx.db, 'UPDATE sessions SET last_seen_at = ? WHERE id = ?', now, session.id);
-    (req as any).auth = { session, user, actor: { id: user.id, role: user.role, ip: clientIp(req) } } satisfies Auth;
+    (req as any).auth = { session, user, actor: { id: user.id, role: user.role, ip: clientIp(req) }, via: bearer ? 'bearer' : 'cookie' } satisfies Auth;
     next();
   };
 }
@@ -94,7 +109,8 @@ export function csrfGuard(ctx: Ctx): RequestHandler {
     const auth = maybeAuth(req);
     // Login and display pairing replace any existing session, so they rely on SameSite + Origin.
     const exempt = req.path === '/auth/login' || req.path === '/display/pair';
-    if (auth && !exempt) {
+    // Bearer tokens are never attached by a browser automatically, so they cannot be forged cross-site.
+    if (auth && !exempt && auth.via === 'cookie') {
       const sent = req.headers['x-csrf-token'];
       if (typeof sent !== 'string' || !safeEqual(sent, auth.session.csrf_token)) {
         throw new HttpError(403, 'csrf_failed', 'Your session needs a refresh. Reload the page and try again.');

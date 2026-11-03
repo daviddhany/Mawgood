@@ -24,6 +24,7 @@ import {
   cookieNames,
   gateState,
   getAuth,
+  isMobileClient,
   maybeAuth,
   rateLimit,
   requireAuth,
@@ -58,7 +59,7 @@ function totpAad(userId: string) {
   return `totp:${userId}`;
 }
 
-export function createSession(ctx: Ctx, req: Request, res: Response, user: Row, deviceId: string | null): Row {
+export function createSession(ctx: Ctx, req: Request, res: Response, user: Row, deviceId: string | null): { session: Row; token: string } {
   const settings = getSettings(ctx);
   const now = ctx.now();
   const token = randomToken(32);
@@ -82,8 +83,8 @@ export function createSession(ctx: Ctx, req: Request, res: Response, user: Row, 
     now,
     now + settings.session_absolute_hours * 3600_000,
   );
-  setCookie(ctx, res, cookieNames(ctx).session, token, settings.session_absolute_hours * 3600);
-  return one(ctx.db, 'SELECT * FROM sessions WHERE id = ?', id)!;
+  if (!isMobileClient(req)) setCookie(ctx, res, cookieNames(ctx).session, token, settings.session_absolute_hours * 3600);
+  return { session: one(ctx.db, 'SELECT * FROM sessions WHERE id = ?', id)!, token };
 }
 
 export function revokeUserSessions(ctx: Ctx, userId: string, reason: string, exceptSessionId?: string): number {
@@ -172,10 +173,12 @@ export function authRoutes(ctx: Ctx): Router {
 
     const deviceToken = ensureDeviceToken(ctx, req, res);
     const device = registerDevice(ctx, user, deviceToken, req.headers['user-agent']);
-    const session = createSession(ctx, req, res, user, device.id);
+    const { session, token } = createSession(ctx, req, res, user, device.id);
     audit(ctx, { id: user.id, role: user.role, ip: clientIp(req) }, 'auth.login', { type: 'session', id: session.id }, { deviceStatus: device.status });
-    (req as any).auth = { session, user, actor: { id: user.id, role: user.role } };
-    res.json(mePayload(ctx, req));
+    const mobile = isMobileClient(req);
+    (req as any).auth = { session, user, actor: { id: user.id, role: user.role }, via: mobile ? 'bearer' : 'cookie' };
+    // The app stores these in the OS secure store (Keychain / Keystore); browsers get HttpOnly cookies instead.
+    res.json(mobile ? { ...mePayload(ctx, req), sessionToken: token, deviceToken } : mePayload(ctx, req));
   });
 
   r.post('/auth/mfa/verify', requireAuth(undefined, { allowGate: ['mfa_pending'] }), (req, res) => {
