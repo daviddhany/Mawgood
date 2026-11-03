@@ -17,33 +17,37 @@ function showSecret(title, intro, value) {
 // ---------- Account management (embedded in People and Profile) ----------
 
 export const superProfileTools = {
+  /** Used by Admins (employees only) and Super Admins (any role); the server enforces the same rule. */
   createButton(lookups, onDone) {
+    const isSuper = state.me.user.role === 'super_admin';
+    const fields = [
+      { name: 'fullName', label: t('people.name'), required: true },
+      { name: 'email', label: t('people.email'), type: 'email', required: true },
+      { name: 'employeeNumber', label: t('people.number'), required: true },
+      isSuper ? { name: 'role', label: t('people.role'), type: 'select', options: ['employee', 'admin', 'super_admin'].map((r) => ({ value: r, label: t(`role.${r}`) })) } : null,
+      { name: 'branchId', label: t('people.branch'), type: 'select', options: opts(lookups.branches, '—') },
+      { name: 'departmentId', label: t('people.department'), type: 'select', options: opts(lookups.departments, '—') },
+      { name: 'scheduleId', label: t('people.schedule'), type: 'select', options: opts(lookups.schedules, t('people.flexible')) },
+      isSuper ? { name: 'canReviewSelfies', label: t('users.reviewer'), type: 'checkbox', hint: t('users.reviewerHint') } : null,
+    ].filter(Boolean);
     return h(
       'button',
       {
         class: 'btn btn-primary',
         onclick: () =>
           formModal(
-            t('users.create'),
-            [
-              { name: 'fullName', label: t('people.name'), required: true },
-              { name: 'email', label: t('people.email'), type: 'email', required: true },
-              { name: 'employeeNumber', label: t('people.number'), required: true },
-              { name: 'role', label: t('people.role'), type: 'select', options: ['employee', 'admin', 'super_admin'].map((r) => ({ value: r, label: t(`role.${r}`) })) },
-              { name: 'branchId', label: t('people.branch'), type: 'select', options: opts(lookups.branches, '—') },
-              { name: 'departmentId', label: t('people.department'), type: 'select', options: opts(lookups.departments, '—') },
-              { name: 'scheduleId', label: t('people.schedule'), type: 'select', options: opts(lookups.schedules, t('people.flexible')) },
-              { name: 'canReviewSelfies', label: t('users.reviewer'), type: 'checkbox', hint: t('users.reviewerHint') },
-            ],
+            isSuper ? t('users.create') : t('users.createEmployee'),
+            fields,
             async (v) => {
-              const res = await withReauth(() => post('/super/users', { ...v, branchId: v.branchId || null, departmentId: v.departmentId || null, scheduleId: v.scheduleId || null }));
+              const body = { ...v, role: isSuper ? v.role : 'employee', branchId: v.branchId || null, departmentId: v.departmentId || null, scheduleId: v.scheduleId || null };
+              const res = await withReauth(() => post('/admin/users', body));
               showSecret(t('users.created'), t('users.tempPasswordIntro'), res.temporaryPassword);
               onDone?.();
             },
-            t('users.create'),
+            isSuper ? t('users.create') : t('users.createEmployee'),
           ),
       },
-      t('users.create'),
+      isSuper ? t('users.create') : t('users.createEmployee'),
     );
   },
 

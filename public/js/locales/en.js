@@ -380,6 +380,7 @@ export const en = {
   'alert.repeated_failed_mfa': 'Repeated wrong verification codes',
 
   'users.create': 'Add account',
+  'users.createEmployee': 'Add employee',
   'users.created': 'Account created',
   'users.tempPasswordIntro': 'Give this temporary password to the person through a private channel. They must change it at first sign-in.',
   'users.secretOnce': 'It will not be shown again.',
@@ -590,6 +591,7 @@ export const en = {
   'error.shift_too_long': 'A shift cannot be longer than 24 hours.',
   'error.shift_void': 'This shift was voided.',
   'error.selfie_unavailable': 'This photo is no longer available (deleted under the retention policy).',
+  'error.role_not_allowed': 'You can only create employee accounts. Ask a Super Admin to add Admins.',
   'error.duplicate_user': 'An account with this email or employee number already exists.',
   'error.self_role_change': 'You cannot change your own role.',
   'error.last_super_admin': 'At least one active Super Admin is required.',

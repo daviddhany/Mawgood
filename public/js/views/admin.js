@@ -260,7 +260,7 @@ export async function people() {
   return h(
     'div',
     { class: 'stack' },
-    h('div', { class: 'page-head' }, h('h1', null, t('people.title')), isSuper() ? superProfileTools.createButton(lookups, refresh) : null),
+    h('div', { class: 'page-head' }, h('h1', null, t('people.title')), superProfileTools.createButton(lookups, refresh)),
     h('div', { class: 'filters' }, q, status, branch, dept),
     results,
   );

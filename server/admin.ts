@@ -1,11 +1,12 @@
 import { Router } from 'express';
 import { userTimeZone } from './attendance.ts';
+import { createUserHandler } from './accounts.ts';
 import { audit } from './audit.ts';
 import type { Ctx } from './context.ts';
 import { HttpError } from './context.ts';
 import { newId } from './crypto.ts';
 import { all, one, run, tx, type Row } from './db.ts';
-import { ADMIN_ROLES, getAuth, idParam, noStore, oneOf, reason, requireAuth, type Auth } from './http.ts';
+import { ADMIN_ROLES, getAuth, idParam, noStore, oneOf, reason, requireAuth, requireRecentAuth, type Auth } from './http.ts';
 import { eventsFor, exceptionsFor, parseRange } from './me.ts';
 import { attendanceCsv, csvCell, dailyRecords, dashboard, recentAdjustments, summarize } from './reports.ts';
 import { readSelfie } from './selfies.ts';
@@ -138,6 +139,9 @@ export function adminRoutes(ctx: Ctx): Router {
     const sql = `${USER_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ').replace(/LIKE \?/g, "LIKE ? ESCAPE '\\'") : ''} ORDER BY u.full_name LIMIT 500`;
     res.json({ users: all(ctx.db, sql, ...params).map(userSummary) });
   });
+
+  // Admins onboard employees; the shared handler enforces which roles each caller may create.
+  r.post('/admin/users', requireRecentAuth(ctx), createUserHandler(ctx));
 
   r.get('/admin/users/:id', (req, res) => {
     const auth = getAuth(req);

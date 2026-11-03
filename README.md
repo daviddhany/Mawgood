@@ -118,9 +118,10 @@ flags) · `exception` (no selfie, reason recorded) · `approved` / `rejected` (a
 | Dashboard, people, profiles, reports | | ✓ (not Super Admins) | ✓ |
 | Review scans / view photos | | ✓ (photos only if authorised reviewer) | ✓ |
 | Corrections (with reason) | | ✓ (never own records) | ✓ |
-| Accounts, roles, org setup, settings, sessions/devices, retention, audit log, alert acknowledgement | | | ✓ |
+| Create employee accounts | | ✓ | ✓ |
+| Create Admin / Super Admin accounts, edit roles, org setup, settings, sessions/devices, retention, audit log, alert acknowledgement | | | ✓ |
 
-Admins cannot see, create or manage Super Admin accounts, cannot review or correct their own
+Admins can create employee accounts (with a password confirmation, a one-time temporary password and an audit entry). They cannot create Admin or Super Admin accounts, see or manage Super Admins, cannot review or correct their own
 attendance, and no endpoint lets anyone raise their own role. Every rule is enforced on the
 server (`requireAuth`, `loadTargetUser`, self-checks), not just hidden in the UI.
 

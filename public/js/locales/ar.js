@@ -380,6 +380,7 @@ export const ar = {
   'alert.repeated_failed_mfa': 'رموز تحقق خاطئة متكررة',
 
   'users.create': 'إضافة حساب',
+  'users.createEmployee': 'إضافة موظف',
   'users.created': 'تم إنشاء الحساب',
   'users.tempPasswordIntro': 'سلّم كلمة المرور المؤقتة هذه للشخص عبر قناة خاصة. يجب عليه تغييرها عند أول دخول.',
   'users.secretOnce': 'لن تُعرض مرة أخرى.',
@@ -590,6 +591,7 @@ export const ar = {
   'error.shift_too_long': 'لا يمكن أن تتجاوز المناوبة 24 ساعة.',
   'error.shift_void': 'تم إلغاء هذه المناوبة.',
   'error.selfie_unavailable': 'هذه الصورة لم تعد متاحة (حُذفت وفق سياسة الاحتفاظ).',
+  'error.role_not_allowed': 'يمكنك إنشاء حسابات الموظفين فقط. اطلب من المسؤول الأعلى إضافة المسؤولين.',
   'error.duplicate_user': 'يوجد حساب بهذا البريد أو الرقم الوظيفي.',
   'error.self_role_change': 'لا يمكنك تغيير دورك بنفسك.',
   'error.last_super_admin': 'يجب وجود مسؤول أعلى نشط واحد على الأقل.',
