@@ -1,0 +1,86 @@
+import type { Ctx } from './context.ts';
+import { HttpError } from './context.ts';
+import { all, run } from './db.ts';
+import { isValidTimeZone } from './time.ts';
+
+type Spec =
+  | { type: 'int'; default: number; min: number; max: number }
+  | { type: 'bool'; default: boolean }
+  | { type: 'enum'; default: string; values: string[] }
+  | { type: 'string'; default: string; max: number; validate?: (v: string) => boolean };
+
+export const SETTINGS_SPEC = {
+  org_name: { type: 'string', default: 'Hadir', max: 80 },
+  org_timezone: { type: 'string', default: 'Africa/Cairo', max: 64, validate: isValidTimeZone },
+  qr_refresh_seconds: { type: 'int', default: 15, min: 10, max: 60 },
+  qr_grace_seconds: { type: 'int', default: 5, min: 0, max: 15 },
+  scan_session_ttl_seconds: { type: 'int', default: 120, min: 30, max: 600 },
+  min_event_interval_minutes: { type: 'int', default: 5, min: 1, max: 120 },
+  outside_schedule_policy: { type: 'enum', default: 'flag', values: ['allow', 'flag', 'reject'] },
+  allow_selfie_exceptions: { type: 'bool', default: true },
+  selfie_retention_days: { type: 'int', default: 30, min: 1, max: 365 },
+  device_policy: { type: 'enum', default: 'flag', values: ['off', 'flag'] },
+  require_mfa_for_admins: { type: 'bool', default: true },
+  session_idle_minutes: { type: 'int', default: 30, min: 5, max: 720 },
+  session_absolute_hours: { type: 'int', default: 12, min: 1, max: 720 },
+  failed_scan_alert_threshold: { type: 'int', default: 5, min: 2, max: 50 },
+  location_max_accuracy_m: { type: 'int', default: 150, min: 10, max: 5000 },
+  implausible_speed_kmh: { type: 'int', default: 150, min: 20, max: 1000 },
+  login_lockout_threshold: { type: 'int', default: 5, min: 3, max: 20 },
+  login_lockout_minutes: { type: 'int', default: 15, min: 1, max: 1440 },
+} satisfies Record<string, Spec>;
+
+export type SettingKey = keyof typeof SETTINGS_SPEC;
+export type Settings = {
+  [K in SettingKey]: (typeof SETTINGS_SPEC)[K]['default'] extends number
+    ? number
+    : (typeof SETTINGS_SPEC)[K]['default'] extends boolean
+      ? boolean
+      : string;
+};
+
+export function getSettings(ctx: Ctx): Settings {
+  const out: Record<string, unknown> = {};
+  for (const [k, spec] of Object.entries(SETTINGS_SPEC)) out[k] = spec.default;
+  for (const row of all(ctx.db, 'SELECT key, value FROM settings')) {
+    if (row.key in SETTINGS_SPEC) out[row.key] = JSON.parse(row.value);
+  }
+  return out as Settings;
+}
+
+export function validateSettingsPatch(patch: Record<string, unknown>): Partial<Settings> {
+  if (!patch || typeof patch !== 'object') throw new HttpError(400, 'invalid_input');
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(patch)) {
+    const spec = (SETTINGS_SPEC as Record<string, Spec>)[k];
+    if (!spec) throw new HttpError(400, 'unknown_setting', `Unknown setting ${k}`);
+    if (spec.type === 'int') {
+      if (!Number.isInteger(v) || (v as number) < spec.min || (v as number) > spec.max) {
+        throw new HttpError(400, 'invalid_setting', `${k} must be an integer between ${spec.min} and ${spec.max}`);
+      }
+    } else if (spec.type === 'bool') {
+      if (typeof v !== 'boolean') throw new HttpError(400, 'invalid_setting', `${k} must be true or false`);
+    } else if (spec.type === 'enum') {
+      if (!spec.values.includes(v as string)) throw new HttpError(400, 'invalid_setting', `${k} must be one of ${spec.values.join(', ')}`);
+    } else {
+      if (typeof v !== 'string' || !v.trim() || v.length > spec.max || (spec.validate && !spec.validate(v))) {
+        throw new HttpError(400, 'invalid_setting', `${k} is not valid`);
+      }
+    }
+    out[k] = v;
+  }
+  return out as Partial<Settings>;
+}
+
+export function saveSettings(ctx: Ctx, patch: Partial<Settings>, actorId: string): void {
+  for (const [k, v] of Object.entries(patch)) {
+    run(
+      ctx.db,
+      'INSERT INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by',
+      k,
+      JSON.stringify(v),
+      ctx.now(),
+      actorId,
+    );
+  }
+}

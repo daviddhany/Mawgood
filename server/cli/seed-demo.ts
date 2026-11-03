@@ -1,0 +1,85 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { audit } from '../audit.ts';
+import { loadConfig } from '../config.ts';
+import { createCtx } from '../context.ts';
+import { hashPassword, newId, randomToken } from '../crypto.ts';
+import { one, openDb, run } from '../db.ts';
+import { createDisplayPairing } from '../qr.ts';
+
+/**
+ * Development/demo data only. Creates a branch, schedule, departments, a display pairing code,
+ * one Admin (photo reviewer) and a few employees, each with a random password.
+ * Credentials are written to DATA_DIR/demo-credentials.txt (never printed, never committed).
+ */
+const config = loadConfig();
+if (config.env === 'production') {
+  console.error('Refusing to seed demo data in production.');
+  process.exit(1);
+}
+const ctx = createCtx(config, openDb(config.dbFile));
+if (one(ctx.db, "SELECT 1 FROM branches WHERE code = 'HQ'")) {
+  console.error('Demo data already exists.');
+  process.exit(1);
+}
+const now = Date.now();
+const branchId = newId();
+run(
+  ctx.db,
+  'INSERT INTO branches (id, name, code, timezone, address, latitude, longitude, geofence_enabled, geofence_radius_m, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 250, ?)',
+  branchId,
+  'Head Office',
+  'HQ',
+  'Africa/Cairo',
+  'Cairo',
+  30.0444,
+  31.2357,
+  now,
+);
+const deptIds: Record<string, string> = {};
+for (const name of ['Operations', 'Finance', 'Customer Service']) {
+  deptIds[name] = newId();
+  run(ctx.db, 'INSERT INTO departments (id, name, created_at) VALUES (?, ?, ?)', deptIds[name], name, now);
+}
+const scheduleId = newId();
+run(ctx.db, 'INSERT INTO schedules (id, name, grace_minutes, created_at) VALUES (?, ?, 10, ?)', scheduleId, 'Sun–Thu 09:00–17:00', now);
+for (const wd of [0, 1, 2, 3, 4]) run(ctx.db, 'INSERT INTO schedule_segments (id, schedule_id, weekday, start_time, end_time) VALUES (?, ?, ?, ?, ?)', newId(), scheduleId, wd, '09:00', '17:00');
+const nightId = newId();
+run(ctx.db, 'INSERT INTO schedules (id, name, grace_minutes, created_at) VALUES (?, ?, 10, ?)', nightId, 'Night 22:00–06:00', now);
+for (const wd of [0, 1, 2, 3, 4, 5, 6]) run(ctx.db, 'INSERT INTO schedule_segments (id, schedule_id, weekday, start_time, end_time) VALUES (?, ?, ?, ?, ?)', newId(), nightId, wd, '22:00', '06:00');
+
+const people = [
+  ['A100', 'Mona Adel', 'admin', 'Operations', scheduleId, 1],
+  ['E101', 'Omar Hassan', 'employee', 'Operations', scheduleId, 0],
+  ['E102', 'Sara Nabil', 'employee', 'Finance', scheduleId, 0],
+  ['E103', 'Youssef Kamal', 'employee', 'Customer Service', nightId, 0],
+] as const;
+const lines = ['# Demo accounts (development only). Delete this file after use.', ''];
+for (const [num, name, role, dept, sched, reviewer] of people) {
+  const password = randomToken(12);
+  const email = `${num.toLowerCase()}@demo.hadir.test`;
+  run(
+    ctx.db,
+    `INSERT INTO users (id, employee_number, email, full_name, role, password_hash, branch_id, department_id, schedule_id, can_review_selfies, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    newId(),
+    num,
+    email,
+    name,
+    role,
+    await hashPassword(password, config.scryptN),
+    branchId,
+    deptIds[dept],
+    sched,
+    reviewer,
+    now,
+    now,
+  );
+  lines.push(`${role.padEnd(9)} ${email.padEnd(28)} ${password}`);
+}
+const pairing = createDisplayPairing(ctx, branchId, 'Lobby screen', { id: null, role: 'cli' });
+lines.push('', `Display pairing code (open /display, valid 15 min): ${pairing.pairingCode}`);
+audit(ctx, { id: null, role: 'cli' }, 'demo.seeded', { type: 'branch', id: branchId });
+const file = path.join(config.dataDir, 'demo-credentials.txt');
+fs.writeFileSync(file, lines.join('\n') + '\n', { mode: 0o600 });
+console.log(`Demo data created. Credentials written to ${file}`);

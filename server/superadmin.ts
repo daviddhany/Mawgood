@@ -1,0 +1,478 @@
+import { Router } from 'express';
+import { userSummary } from './admin.ts';
+import { audit } from './audit.ts';
+import { revokeUserSessions } from './auth.ts';
+import type { Ctx } from './context.ts';
+import { HttpError } from './context.ts';
+import { hashPassword, newId, randomToken } from './crypto.ts';
+import { all, one, run, tx, type Row } from './db.ts';
+import { bool, getAuth, idParam, intIn, noStore, oneOf, reason, requireAuth, requireRecentAuth, str, SUPER_ROLES } from './http.ts';
+import { createDisplayPairing } from './qr.ts';
+import { runRetention } from './selfies.ts';
+import { getSettings, saveSettings, validateSettingsPatch } from './settings.ts';
+import { isDate, isHHMM, isValidTimeZone } from './time.ts';
+
+const ROLES = ['employee', 'admin', 'super_admin'] as const;
+
+function tempPassword(): string {
+  // 18 chars from a random 16-byte value; shown once to the Super Admin, must be changed at first sign-in.
+  return randomToken(16).replace(/[-_]/g, 'x').slice(0, 18);
+}
+
+function refExists(ctx: Ctx, table: 'branches' | 'departments' | 'schedules', id: unknown): string | null {
+  if (id === null || id === undefined || id === '') return null;
+  const row = one(ctx.db, `SELECT id FROM ${table} WHERE id = ?`, String(id));
+  if (!row) throw new HttpError(400, 'invalid_reference', `Unknown ${table.slice(0, -1)}`, { field: table });
+  return row.id;
+}
+
+function activeSuperAdmins(ctx: Ctx): number {
+  return Number(one(ctx.db, "SELECT COUNT(*) AS n FROM users WHERE role = 'super_admin' AND status = 'active'")!.n);
+}
+
+export function superRoutes(ctx: Ctx): Router {
+  const r = Router();
+  r.use('/super', noStore, requireAuth(SUPER_ROLES));
+  const recent = requireRecentAuth(ctx);
+
+  // ---------- Accounts ----------
+
+  r.post('/super/users', recent, async (req, res) => {
+    const auth = getAuth(req);
+    const role = oneOf(req.body?.role, 'role', ROLES);
+    const email = str(req.body?.email, 'email', { max: 254 }).toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'invalid_input', 'Email is invalid', { field: 'email' });
+    const fullName = str(req.body?.fullName, 'fullName', { max: 120 });
+    const employeeNumber = str(req.body?.employeeNumber, 'employeeNumber', { max: 40 });
+    if (!/^[A-Za-z0-9_.-]+$/.test(employeeNumber)) throw new HttpError(400, 'invalid_input', 'Employee number may only contain letters, digits, - _ .', { field: 'employeeNumber' });
+    const branchId = refExists(ctx, 'branches', req.body?.branchId);
+    const departmentId = refExists(ctx, 'departments', req.body?.departmentId);
+    const scheduleId = refExists(ctx, 'schedules', req.body?.scheduleId);
+    const canReview = role === 'admin' && req.body?.canReviewSelfies === true ? 1 : 0;
+    if (one(ctx.db, 'SELECT 1 FROM users WHERE email = ? OR employee_number = ?', email, employeeNumber)) {
+      throw new HttpError(409, 'duplicate_user', 'An account with this email or employee number already exists.');
+    }
+    const password = tempPassword();
+    const hash = await hashPassword(password, ctx.config.scryptN);
+    const id = newId();
+    const now = ctx.now();
+    run(
+      ctx.db,
+      `INSERT INTO users (id, employee_number, email, full_name, role, password_hash, must_change_password, branch_id, department_id, schedule_id,
+        can_review_selfies, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+      id,
+      employeeNumber,
+      email,
+      fullName,
+      role,
+      hash,
+      branchId,
+      departmentId,
+      scheduleId,
+      canReview,
+      now,
+      now,
+    );
+    audit(ctx, auth.actor, 'user.created', { type: 'user', id }, { role, email, employeeNumber, canReviewSelfies: !!canReview });
+    res.status(201).json({ id, temporaryPassword: password });
+  });
+
+  r.patch('/super/users/:id', (req, res) => {
+    const auth = getAuth(req);
+    const u = one(ctx.db, 'SELECT * FROM users WHERE id = ?', idParam(req.params.id));
+    if (!u) throw new HttpError(404, 'not_found', 'Not found.');
+    const b = req.body ?? {};
+    const changes: Record<string, unknown> = {};
+    const sets: string[] = [];
+    const params: any[] = [];
+    const set = (col: string, v: unknown, key: string) => {
+      sets.push(`${col} = ?`);
+      params.push(v);
+      changes[key] = v;
+    };
+    if ('fullName' in b) set('full_name', str(b.fullName, 'fullName', { max: 120 }), 'fullName');
+    if ('branchId' in b) set('branch_id', refExists(ctx, 'branches', b.branchId), 'branchId');
+    if ('departmentId' in b) set('department_id', refExists(ctx, 'departments', b.departmentId), 'departmentId');
+    if ('scheduleId' in b) set('schedule_id', refExists(ctx, 'schedules', b.scheduleId), 'scheduleId');
+    if ('role' in b) {
+      const role = oneOf(b.role, 'role', ROLES);
+      if (role !== u.role) {
+        if (ctx.now() - auth.session.auth_at > 15 * 60_000) throw new HttpError(401, 'reauth_required', 'Please confirm your password to continue.');
+        if (u.id === auth.user.id) throw new HttpError(403, 'self_role_change', 'You cannot change your own role.');
+        if (u.role === 'super_admin' && activeSuperAdmins(ctx) <= 1) throw new HttpError(409, 'last_super_admin', 'At least one active Super Admin is required.');
+        set('role', role, 'role');
+        if (role !== 'admin') set('can_review_selfies', 0, 'canReviewSelfies');
+      }
+    }
+    const finalRole = (changes.role as string) ?? u.role;
+    if ('canReviewSelfies' in b) {
+      const v = bool(b.canReviewSelfies, 'canReviewSelfies');
+      if (v && finalRole !== 'admin') throw new HttpError(400, 'invalid_input', 'Only Admin accounts can be photo reviewers (Super Admins already can).');
+      set('can_review_selfies', v ? 1 : 0, 'canReviewSelfies');
+    }
+    if ('selfieExempt' in b) {
+      const v = bool(b.selfieExempt, 'selfieExempt');
+      const why = v ? reason(b.selfieExemptReason) : null;
+      set('selfie_exempt', v ? 1 : 0, 'selfieExempt');
+      set('selfie_exempt_reason', why, 'selfieExemptReason');
+    }
+    if (!sets.length) throw new HttpError(400, 'no_change', 'Nothing to update.');
+    sets.push('updated_at = ?');
+    params.push(ctx.now());
+    run(ctx.db, `UPDATE users SET ${sets.join(', ')} WHERE id = ?`, ...params, u.id);
+    if (changes.role) revokeUserSessions(ctx, u.id, 'role_changed');
+    audit(ctx, auth.actor, 'user.updated', { type: 'user', id: u.id }, { changes, previousRole: u.role });
+    res.json({ user: userSummary(one(ctx.db, 'SELECT * FROM users WHERE id = ?', u.id)!) });
+  });
+
+  r.post('/super/users/:id/deactivate', (req, res) => {
+    const auth = getAuth(req);
+    const u = one(ctx.db, 'SELECT * FROM users WHERE id = ?', idParam(req.params.id));
+    if (!u) throw new HttpError(404, 'not_found', 'Not found.');
+    if (u.id === auth.user.id) throw new HttpError(403, 'self_deactivate', 'You cannot deactivate your own account.');
+    if (u.role === 'super_admin' && activeSuperAdmins(ctx) <= 1) throw new HttpError(409, 'last_super_admin', 'At least one active Super Admin is required.');
+    const why = reason(req.body?.reason);
+    run(ctx.db, "UPDATE users SET status = 'deactivated', updated_at = ? WHERE id = ?", ctx.now(), u.id);
+    const n = revokeUserSessions(ctx, u.id, 'deactivated');
+    run(ctx.db, "UPDATE shifts SET status = 'missed_clock_out', updated_at = ? WHERE user_id = ? AND status = 'open'", ctx.now(), u.id);
+    audit(ctx, auth.actor, 'user.deactivated', { type: 'user', id: u.id }, { reason: why, sessionsRevoked: n });
+    res.json({ ok: true });
+  });
+
+  r.post('/super/users/:id/reactivate', (req, res) => {
+    const auth = getAuth(req);
+    const u = one(ctx.db, 'SELECT * FROM users WHERE id = ?', idParam(req.params.id));
+    if (!u) throw new HttpError(404, 'not_found', 'Not found.');
+    const why = reason(req.body?.reason);
+    run(ctx.db, "UPDATE users SET status = 'active', failed_login_count = 0, locked_until = NULL, updated_at = ? WHERE id = ?", ctx.now(), u.id);
+    audit(ctx, auth.actor, 'user.reactivated', { type: 'user', id: u.id }, { reason: why });
+    res.json({ ok: true });
+  });
+
+  r.post('/super/users/:id/reset-password', recent, async (req, res) => {
+    const auth = getAuth(req);
+    const u = one(ctx.db, 'SELECT * FROM users WHERE id = ?', idParam(req.params.id));
+    if (!u) throw new HttpError(404, 'not_found', 'Not found.');
+    if (u.id === auth.user.id) throw new HttpError(403, 'use_password_change', 'Use “Change password” for your own account.');
+    const why = reason(req.body?.reason);
+    const password = tempPassword();
+    run(ctx.db, 'UPDATE users SET password_hash = ?, must_change_password = 1, failed_login_count = 0, locked_until = NULL, updated_at = ? WHERE id = ?', await hashPassword(password, ctx.config.scryptN), ctx.now(), u.id);
+    revokeUserSessions(ctx, u.id, 'password_reset');
+    audit(ctx, auth.actor, 'user.password_reset', { type: 'user', id: u.id }, { reason: why });
+    res.json({ temporaryPassword: password });
+  });
+
+  r.post('/super/users/:id/reset-mfa', recent, (req, res) => {
+    const auth = getAuth(req);
+    const u = one(ctx.db, 'SELECT * FROM users WHERE id = ?', idParam(req.params.id));
+    if (!u) throw new HttpError(404, 'not_found', 'Not found.');
+    if (u.id === auth.user.id) throw new HttpError(403, 'self_mfa_reset', 'Another Super Admin must reset your MFA.');
+    const why = reason(req.body?.reason);
+    run(ctx.db, 'UPDATE users SET totp_secret_enc = NULL, totp_enabled = 0, totp_last_step = NULL, updated_at = ? WHERE id = ?', ctx.now(), u.id);
+    revokeUserSessions(ctx, u.id, 'mfa_reset');
+    audit(ctx, auth.actor, 'user.mfa_reset', { type: 'user', id: u.id }, { reason: why });
+    res.json({ ok: true });
+  });
+
+  // ---------- Sessions & devices ----------
+
+  r.get('/super/users/:id/security', (req, res) => {
+    const id = idParam(req.params.id);
+    res.json({
+      sessions: all(ctx.db, 'SELECT id, ip, user_agent, created_at, last_seen_at, expires_at, revoked_at, revoked_reason FROM sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT 30', id),
+      devices: all(ctx.db, 'SELECT id, label, status, first_seen_at, last_seen_at, decided_at FROM devices WHERE user_id = ? ORDER BY last_seen_at DESC', id),
+    });
+  });
+
+  r.post('/super/sessions/:id/revoke', (req, res) => {
+    const auth = getAuth(req);
+    const s = one(ctx.db, 'SELECT * FROM sessions WHERE id = ?', idParam(req.params.id));
+    if (!s) throw new HttpError(404, 'not_found', 'Not found.');
+    run(ctx.db, "UPDATE sessions SET revoked_at = ?, revoked_reason = 'revoked_by_admin' WHERE id = ? AND revoked_at IS NULL", ctx.now(), s.id);
+    audit(ctx, auth.actor, 'session.revoked', { type: 'session', id: s.id }, { userId: s.user_id });
+    res.json({ ok: true });
+  });
+
+  r.post('/super/users/:id/revoke-sessions', (req, res) => {
+    const auth = getAuth(req);
+    const id = idParam(req.params.id);
+    const n = revokeUserSessions(ctx, id, 'revoked_by_admin', id === auth.user.id ? auth.session.id : undefined);
+    audit(ctx, auth.actor, 'session.revoked_all', { type: 'user', id }, { count: n });
+    res.json({ revoked: n });
+  });
+
+  r.post('/super/devices/:id/:action', (req, res) => {
+    const auth = getAuth(req);
+    const action = oneOf(req.params.action, 'action', ['trust', 'revoke'] as const);
+    const d = one(ctx.db, 'SELECT * FROM devices WHERE id = ?', idParam(req.params.id));
+    if (!d) throw new HttpError(404, 'not_found', 'Not found.');
+    const why = reason(req.body?.reason);
+    tx(ctx.db, () => {
+      run(ctx.db, 'UPDATE devices SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?', action === 'trust' ? 'trusted' : 'revoked', auth.user.id, ctx.now(), d.id);
+      if (action === 'revoke') run(ctx.db, "UPDATE sessions SET revoked_at = ?, revoked_reason = 'device_revoked' WHERE device_id = ? AND revoked_at IS NULL", ctx.now(), d.id);
+    });
+    audit(ctx, auth.actor, `device.${action === 'trust' ? 'trusted' : 'revoked'}`, { type: 'device', id: d.id }, { userId: d.user_id, reason: why });
+    res.json({ ok: true });
+  });
+
+  // ---------- Organisation: branches, displays, departments, schedules, holidays ----------
+
+  r.get('/super/org', (_req, res) => {
+    res.json({
+      branches: all(ctx.db, 'SELECT * FROM branches ORDER BY name'),
+      departments: all(ctx.db, 'SELECT * FROM departments ORDER BY name'),
+      schedules: all(ctx.db, 'SELECT * FROM schedules ORDER BY name').map((s) => ({
+        ...s,
+        segments: all(ctx.db, 'SELECT weekday, start_time, end_time FROM schedule_segments WHERE schedule_id = ? ORDER BY weekday, start_time', s.id),
+      })),
+      holidays: all(ctx.db, 'SELECT h.*, b.name AS branch_name FROM holidays h LEFT JOIN branches b ON b.id = h.branch_id ORDER BY date DESC LIMIT 200'),
+      displays: all(ctx.db, "SELECT d.id, d.name, d.status, d.branch_id, d.created_at, d.last_seen_at, d.pairing_expires_at, b.name AS branch_name FROM display_devices d JOIN branches b ON b.id = d.branch_id WHERE d.status != 'revoked' ORDER BY d.created_at DESC"),
+    });
+  });
+
+  function branchFields(b: any, partial: boolean) {
+    const out: Record<string, unknown> = {};
+    const has = (k: string) => !partial || k in b;
+    if (has('name')) out.name = str(b.name, 'name', { max: 100 });
+    if (has('code')) {
+      const code = str(b.code, 'code', { max: 20 }).toUpperCase();
+      if (!/^[A-Z0-9_-]+$/.test(code)) throw new HttpError(400, 'invalid_input', 'Code may contain letters, digits, - and _', { field: 'code' });
+      out.code = code;
+    }
+    if (has('timezone')) {
+      const tz = str(b.timezone, 'timezone', { max: 64 });
+      if (!isValidTimeZone(tz)) throw new HttpError(400, 'invalid_input', 'Unknown time zone', { field: 'timezone' });
+      out.timezone = tz;
+    }
+    if ('address' in b) out.address = str(b.address, 'address', { max: 300, optional: true }) || null;
+    for (const [k, lim] of [['latitude', 90], ['longitude', 180]] as const) {
+      if (k in b) {
+        if (b[k] === null || b[k] === '') out[k] = null;
+        else if (typeof b[k] !== 'number' || Math.abs(b[k]) > lim) throw new HttpError(400, 'invalid_input', `${k} is invalid`, { field: k });
+        else out[k] = b[k];
+      }
+    }
+    if ('geofenceEnabled' in b) out.geofence_enabled = bool(b.geofenceEnabled, 'geofenceEnabled') ? 1 : 0;
+    if ('geofenceRadiusM' in b) out.geofence_radius_m = intIn(b.geofenceRadiusM, 'geofenceRadiusM', 25, 10000);
+    if ('qrSingleUse' in b) out.qr_single_use = bool(b.qrSingleUse, 'qrSingleUse') ? 1 : 0;
+    if ('active' in b) out.active = bool(b.active, 'active') ? 1 : 0;
+    return out;
+  }
+
+  r.post('/super/branches', (req, res) => {
+    const auth = getAuth(req);
+    const f = branchFields(req.body ?? {}, false);
+    if (one(ctx.db, 'SELECT 1 FROM branches WHERE code = ?', f.code)) throw new HttpError(409, 'duplicate', 'A branch with this code exists.');
+    const id = newId();
+    const cols = ['id', 'created_at', ...Object.keys(f)];
+    run(ctx.db, `INSERT INTO branches (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, id, ctx.now(), ...(Object.values(f) as any[]));
+    audit(ctx, auth.actor, 'branch.created', { type: 'branch', id }, f);
+    res.status(201).json({ id });
+  });
+
+  r.patch('/super/branches/:id', (req, res) => {
+    const auth = getAuth(req);
+    const id = idParam(req.params.id);
+    if (!one(ctx.db, 'SELECT 1 FROM branches WHERE id = ?', id)) throw new HttpError(404, 'not_found', 'Not found.');
+    const f = branchFields(req.body ?? {}, true);
+    if (!Object.keys(f).length) throw new HttpError(400, 'no_change', 'Nothing to update.');
+    if (f.code && one(ctx.db, 'SELECT 1 FROM branches WHERE code = ? AND id != ?', f.code, id)) throw new HttpError(409, 'duplicate', 'A branch with this code exists.');
+    run(ctx.db, `UPDATE branches SET ${Object.keys(f).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...(Object.values(f) as any[]), id);
+    audit(ctx, auth.actor, 'branch.updated', { type: 'branch', id }, f);
+    res.json({ ok: true });
+  });
+
+  r.post('/super/branches/:id/displays', (req, res) => {
+    const auth = getAuth(req);
+    const id = idParam(req.params.id);
+    if (!one(ctx.db, 'SELECT 1 FROM branches WHERE id = ? AND active = 1', id)) throw new HttpError(404, 'not_found', 'Branch not found or inactive.');
+    const name = str(req.body?.name, 'name', { max: 80 });
+    res.status(201).json(createDisplayPairing(ctx, id, name, auth.actor));
+  });
+
+  r.post('/super/displays/:id/revoke', (req, res) => {
+    const auth = getAuth(req);
+    const id = idParam(req.params.id);
+    run(ctx.db, "UPDATE display_devices SET status = 'revoked', token_hash = NULL WHERE id = ?", id);
+    // Outstanding codes from that screen stop working immediately.
+    run(ctx.db, 'UPDATE qr_tokens SET expires_at = MIN(expires_at, ?) WHERE display_id = ?', ctx.now() - 1, id);
+    audit(ctx, auth.actor, 'display.revoked', { type: 'display', id });
+    res.json({ ok: true });
+  });
+
+  r.post('/super/departments', (req, res) => {
+    const auth = getAuth(req);
+    const name = str(req.body?.name, 'name', { max: 100 });
+    if (one(ctx.db, 'SELECT 1 FROM departments WHERE name = ?', name)) throw new HttpError(409, 'duplicate', 'This department exists.');
+    const id = newId();
+    run(ctx.db, 'INSERT INTO departments (id, name, created_at) VALUES (?, ?, ?)', id, name, ctx.now());
+    audit(ctx, auth.actor, 'department.created', { type: 'department', id }, { name });
+    res.status(201).json({ id });
+  });
+
+  r.patch('/super/departments/:id', (req, res) => {
+    const auth = getAuth(req);
+    const id = idParam(req.params.id);
+    const name = 'name' in (req.body ?? {}) ? str(req.body.name, 'name', { max: 100 }) : undefined;
+    const active = 'active' in (req.body ?? {}) ? (bool(req.body.active, 'active') ? 1 : 0) : undefined;
+    if (name !== undefined) run(ctx.db, 'UPDATE departments SET name = ? WHERE id = ?', name, id);
+    if (active !== undefined) run(ctx.db, 'UPDATE departments SET active = ? WHERE id = ?', active, id);
+    audit(ctx, auth.actor, 'department.updated', { type: 'department', id }, { name, active });
+    res.json({ ok: true });
+  });
+
+  function scheduleFields(b: any) {
+    const name = str(b.name, 'name', { max: 100 });
+    const grace = intIn(b.graceMinutes ?? 10, 'graceMinutes', 0, 120);
+    const early = intIn(b.earlyClockInMinutes ?? 120, 'earlyClockInMinutes', 0, 480);
+    const maxHours = intIn(b.maxShiftHours ?? 16, 'maxShiftHours', 2, 24);
+    if (!Array.isArray(b.segments) || b.segments.length > 28) throw new HttpError(400, 'invalid_input', 'segments must be a list', { field: 'segments' });
+    const segments = b.segments.map((s: any) => {
+      const weekday = intIn(s?.weekday, 'weekday', 0, 6);
+      if (!isHHMM(s?.start) || !isHHMM(s?.end) || s.start === s.end) throw new HttpError(400, 'invalid_input', 'Segment times must be HH:MM and differ', { field: 'segments' });
+      return { weekday, start: s.start as string, end: s.end as string };
+    });
+    return { name, grace, early, maxHours, segments };
+  }
+
+  function writeSegments(id: string, segments: { weekday: number; start: string; end: string }[]) {
+    run(ctx.db, 'DELETE FROM schedule_segments WHERE schedule_id = ?', id);
+    for (const s of segments) {
+      run(ctx.db, 'INSERT INTO schedule_segments (id, schedule_id, weekday, start_time, end_time) VALUES (?, ?, ?, ?, ?)', newId(), id, s.weekday, s.start, s.end);
+    }
+  }
+
+  r.post('/super/schedules', (req, res) => {
+    const auth = getAuth(req);
+    const f = scheduleFields(req.body ?? {});
+    if (one(ctx.db, 'SELECT 1 FROM schedules WHERE name = ?', f.name)) throw new HttpError(409, 'duplicate', 'A schedule with this name exists.');
+    const id = newId();
+    tx(ctx.db, () => {
+      run(ctx.db, 'INSERT INTO schedules (id, name, grace_minutes, early_clock_in_minutes, max_shift_hours, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, f.name, f.grace, f.early, f.maxHours, ctx.now());
+      writeSegments(id, f.segments);
+    });
+    audit(ctx, auth.actor, 'schedule.created', { type: 'schedule', id }, f);
+    res.status(201).json({ id });
+  });
+
+  r.put('/super/schedules/:id', (req, res) => {
+    const auth = getAuth(req);
+    const id = idParam(req.params.id);
+    const before = one(ctx.db, 'SELECT * FROM schedules WHERE id = ?', id);
+    if (!before) throw new HttpError(404, 'not_found', 'Not found.');
+    const f = scheduleFields(req.body ?? {});
+    tx(ctx.db, () => {
+      run(ctx.db, 'UPDATE schedules SET name = ?, grace_minutes = ?, early_clock_in_minutes = ?, max_shift_hours = ? WHERE id = ?', f.name, f.grace, f.early, f.maxHours, id);
+      writeSegments(id, f.segments);
+    });
+    audit(ctx, auth.actor, 'schedule.updated', { type: 'schedule', id }, { ...f, previous: { grace: before.grace_minutes, early: before.early_clock_in_minutes, maxHours: before.max_shift_hours } });
+    res.json({ ok: true });
+  });
+
+  r.post('/super/holidays', (req, res) => {
+    const auth = getAuth(req);
+    if (!isDate(req.body?.date)) throw new HttpError(400, 'invalid_input', 'Date is invalid', { field: 'date' });
+    const name = str(req.body?.name, 'name', { max: 100 });
+    const branchId = refExists(ctx, 'branches', req.body?.branchId);
+    const id = newId();
+    try {
+      run(ctx.db, 'INSERT INTO holidays (id, date, name, branch_id, created_at) VALUES (?, ?, ?, ?, ?)', id, req.body.date, name, branchId, ctx.now());
+    } catch {
+      throw new HttpError(409, 'duplicate', 'A holiday already exists on this date.');
+    }
+    audit(ctx, auth.actor, 'holiday.created', { type: 'holiday', id }, { date: req.body.date, name, branchId });
+    res.status(201).json({ id });
+  });
+
+  r.delete('/super/holidays/:id', (req, res) => {
+    const auth = getAuth(req);
+    const id = idParam(req.params.id);
+    const h = one(ctx.db, 'SELECT * FROM holidays WHERE id = ?', id);
+    if (!h) throw new HttpError(404, 'not_found', 'Not found.');
+    run(ctx.db, 'DELETE FROM holidays WHERE id = ?', id);
+    audit(ctx, auth.actor, 'holiday.deleted', { type: 'holiday', id }, { date: h.date, name: h.name });
+    res.json({ ok: true });
+  });
+
+  // ---------- Settings ----------
+
+  r.get('/super/settings', (_req, res) => {
+    res.json({ settings: getSettings(ctx) });
+  });
+
+  r.patch('/super/settings', recent, (req, res) => {
+    const auth = getAuth(req);
+    const patch = validateSettingsPatch(req.body?.settings);
+    const before = getSettings(ctx);
+    saveSettings(ctx, patch, auth.user.id);
+    const diff = Object.fromEntries(Object.keys(patch).map((k) => [k, { from: (before as any)[k], to: (patch as any)[k] }]));
+    audit(ctx, auth.actor, 'settings.updated', { type: 'settings', id: null }, diff);
+    res.json({ settings: getSettings(ctx) });
+  });
+
+  // ---------- Selfie retention & legal hold ----------
+
+  r.post('/super/selfies/:id/legal-hold', (req, res) => {
+    const auth = getAuth(req);
+    const id = idParam(req.params.id);
+    const s = one(ctx.db, 'SELECT * FROM selfies WHERE id = ?', id);
+    if (!s || s.deleted_at) throw new HttpError(404, 'not_found', 'Photo not found or already deleted.');
+    const hold = bool(req.body?.hold, 'hold');
+    const why = reason(req.body?.reason);
+    run(ctx.db, 'UPDATE selfies SET legal_hold = ?, legal_hold_reason = ?, legal_hold_by = ? WHERE id = ?', hold ? 1 : 0, why, auth.user.id, id);
+    audit(ctx, auth.actor, hold ? 'selfie.legal_hold_set' : 'selfie.legal_hold_released', { type: 'selfie', id }, { reason: why, employeeId: s.user_id });
+    res.json({ ok: true });
+  });
+
+  r.get('/super/selfies/held', (_req, res) => {
+    res.json({
+      selfies: all(ctx.db, 'SELECT s.id, s.created_at, s.legal_hold_reason, u.full_name, u.employee_number FROM selfies s JOIN users u ON u.id = s.user_id WHERE s.legal_hold = 1 AND s.deleted_at IS NULL ORDER BY s.created_at DESC'),
+    });
+  });
+
+  r.post('/super/retention/run', (req, res) => {
+    const auth = getAuth(req);
+    const result = runRetention(ctx);
+    audit(ctx, auth.actor, 'selfie.retention_run_manual', { type: 'selfie', id: null }, result);
+    res.json(result);
+  });
+
+  // ---------- Alerts & audit ----------
+
+  r.post('/super/alerts/:id/ack', (req, res) => {
+    const auth = getAuth(req);
+    const id = idParam(req.params.id);
+    const note = str(req.body?.note, 'note', { min: 3, max: 500 });
+    const r2 = run(ctx.db, "UPDATE security_alerts SET status = 'acknowledged', acknowledged_by = ?, acknowledged_at = ?, ack_note = ? WHERE id = ? AND status = 'open'", auth.user.id, ctx.now(), note, id);
+    if (!Number(r2.changes)) throw new HttpError(404, 'not_found', 'Alert not found or already acknowledged.');
+    audit(ctx, auth.actor, 'security.alert_acknowledged', { type: 'alert', id }, { note });
+    res.json({ ok: true });
+  });
+
+  r.get('/super/audit', (req, res) => {
+    const where: string[] = [];
+    const params: any[] = [];
+    if (typeof req.query.action === 'string' && req.query.action) {
+      where.push('a.action LIKE ?');
+      params.push(`${req.query.action.slice(0, 60)}%`);
+    }
+    for (const [k, col] of [['actorId', 'a.actor_id'], ['targetId', 'a.target_id']] as const) {
+      if (typeof req.query[k] === 'string' && req.query[k]) {
+        where.push(`${col} = ?`);
+        params.push(req.query[k]);
+      }
+    }
+    if (typeof req.query.before === 'string' && /^\d+$/.test(req.query.before)) {
+      where.push('a.id < ?');
+      params.push(Number(req.query.before));
+    }
+    const rows = all(
+      ctx.db,
+      `SELECT a.*, u.full_name AS actor_name FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY a.id DESC LIMIT 100`,
+      ...params,
+    );
+    res.json({ entries: rows.map((e: Row) => ({ ...e, details: JSON.parse(e.details) })) });
+  });
+
+  return r;
+}

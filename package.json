@@ -1,0 +1,31 @@
+{
+  "name": "hadir",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Hadir: QR + selfie employee attendance system",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/index.ts",
+    "dev": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning --watch server/index.ts",
+    "gen-secrets": "node --disable-warning=ExperimentalWarning server/cli/gen-secrets.ts",
+    "create-superadmin": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/cli/create-superadmin.ts",
+    "retention": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/cli/retention.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 \"tests/**/*.test.ts\"",
+    "seed-demo": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/cli/seed-demo.ts"
+  },
+  "dependencies": {
+    "express": "5.1.0",
+    "jsqr": "1.4.0",
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "@types/express": "5.0.3",
+    "@types/node": "24.3.0",
+    "@types/qrcode": "1.5.5",
+    "typescript": "5.9.2"
+  }
+}

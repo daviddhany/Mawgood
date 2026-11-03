@@ -1,0 +1,318 @@
+import express, { Router, type Request } from 'express';
+import { resolveNextEvent, recordEvent, type NextEvent } from './attendance.ts';
+import { audit, raiseAlert } from './audit.ts';
+import type { Ctx } from './context.ts';
+import { HttpError } from './context.ts';
+import { newId, randomToken, safeEqual, sha256 } from './crypto.ts';
+import { one, run, tx, type Row } from './db.ts';
+import { currentDevice } from './devices.ts';
+import { clientIp, getAuth, noStore, oneOf, requireAuth, str, type Auth } from './http.ts';
+import { consumeQr, validateQr } from './qr.ts';
+import { MAX_SELFIE_BYTES, prepareSelfie, removeSelfieFile, writeSelfieFile } from './selfies.ts';
+import { getSettings, type Settings } from './settings.ts';
+import { haversineMeters } from './time.ts';
+
+export const EXCEPTION_CATEGORIES = ['camera_denied', 'camera_unavailable', 'capture_failed', 'accessibility', 'other', 'standing_exemption'] as const;
+
+function recordScanFailure(ctx: Ctx, auth: Auth, reason: string, settings: Settings) {
+  const now = ctx.now();
+  run(ctx.db, 'INSERT INTO scan_failures (id, user_id, reason, created_at) VALUES (?, ?, ?, ?)', newId(), auth.user.id, reason, now);
+  const recent = one(ctx.db, 'SELECT COUNT(*) AS n FROM scan_failures WHERE user_id = ? AND created_at > ?', auth.user.id, now - 10 * 60_000);
+  if (Number(recent?.n) >= settings.failed_scan_alert_threshold) {
+    raiseAlert(ctx, 'repeated_failed_scans', 'medium', auth.user.id, { count: Number(recent!.n), windowMinutes: 10 });
+    // Suspicious activity: require the employee to re-enter their password before scanning again.
+    run(ctx.db, 'UPDATE sessions SET reauth_required = 1 WHERE id = ?', auth.session.id);
+  }
+}
+
+type LocationInput = { lat?: unknown; lng?: unknown; accuracy?: unknown } | undefined;
+
+function evaluateLocation(branch: Row, loc: LocationInput, settings: Settings) {
+  if (!branch.geofence_enabled || branch.latitude === null || branch.longitude === null) {
+    return { status: 'not_required', distance: null as number | null, accuracy: null as number | null, flags: [] as string[] };
+  }
+  const lat = Number(loc?.lat);
+  const lng = Number(loc?.lng);
+  const accuracy = Number(loc?.accuracy);
+  if (!loc || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || !Number.isFinite(accuracy)) {
+    return { status: 'unavailable', distance: null, accuracy: null, flags: ['location_unavailable'] };
+  }
+  // Only the distance and accuracy are stored, never the raw coordinates.
+  const distance = Math.round(haversineMeters(lat, lng, branch.latitude, branch.longitude));
+  const acc = Math.round(accuracy);
+  if (acc > settings.location_max_accuracy_m) return { status: 'low_accuracy', distance, accuracy: acc, flags: ['location_low_accuracy'] };
+  if (distance - Math.min(acc, branch.geofence_radius_m) > branch.geofence_radius_m) {
+    return { status: 'outside', distance, accuracy: acc, flags: ['location_outside'] };
+  }
+  return { status: 'inside', distance, accuracy: acc, flags: [] };
+}
+
+function implausibleTravel(ctx: Ctx, userId: string, branch: Row, settings: Settings): boolean {
+  if (branch.latitude === null) return false;
+  const last = one(
+    ctx.db,
+    `SELECT e.server_time, b.latitude, b.longitude, b.id AS branch_id FROM attendance_events e JOIN branches b ON b.id = e.branch_id
+     WHERE e.user_id = ? ORDER BY e.server_time DESC LIMIT 1`,
+    userId,
+  );
+  if (!last || last.branch_id === branch.id || last.latitude === null) return false;
+  const km = haversineMeters(last.latitude, last.longitude, branch.latitude, branch.longitude) / 1000;
+  const hours = Math.max((ctx.now() - last.server_time) / 3600_000, 1 / 60);
+  return km > 1 && km / hours > settings.implausible_speed_kmh;
+}
+
+/** Loads a scan session and checks it is bound to this signed-in employee, auth session, device and nonce. */
+function bindScanSession(ctx: Ctx, req: Request): { auth: Auth; scan: Row } {
+  const auth = getAuth(req);
+  const id = String(req.params.id ?? '');
+  const scan = /^[0-9a-f-]{36}$/.test(id) ? one(ctx.db, 'SELECT * FROM scan_sessions WHERE id = ?', id) : undefined;
+  // Same response whether the session does not exist or belongs to someone else.
+  if (!scan || scan.user_id !== auth.user.id) throw new HttpError(404, 'scan_session_not_found', 'This scan is no longer active. Please scan again.');
+  const nonce = req.headers['x-scan-nonce'];
+  const device = currentDevice(ctx, req, auth.user.id);
+  const mismatch =
+    typeof nonce !== 'string' ||
+    !safeEqual(sha256(nonce), scan.nonce_hash) ||
+    scan.auth_session_id !== auth.session.id ||
+    (scan.device_id ?? null) !== (device?.id ?? null);
+  if (mismatch) {
+    audit(ctx, auth.actor, 'scan.session_mismatch', { type: 'scan_session', id: scan.id });
+    throw new HttpError(403, 'scan_session_mismatch', 'This scan does not match your current session. Please scan again.');
+  }
+  if (scan.status === 'awaiting_selfie' && ctx.now() > scan.expires_at) {
+    run(ctx.db, "UPDATE scan_sessions SET status = 'expired' WHERE id = ? AND status = 'awaiting_selfie'", scan.id);
+    throw new HttpError(410, 'scan_session_expired', 'This scan took too long and expired. Please scan the code again.');
+  }
+  if (scan.status !== 'awaiting_selfie') throw new HttpError(409, 'scan_already_submitted', 'This scan was already submitted.');
+  return { auth, scan };
+}
+
+/** Atomically moves the scan session to "processing" so only one concurrent submission can win. */
+function claim(ctx: Ctx, scanId: string): void {
+  const r = run(ctx.db, "UPDATE scan_sessions SET status = 'processing' WHERE id = ? AND status = 'awaiting_selfie' AND expires_at >= ?", scanId, ctx.now());
+  if (Number(r.changes) !== 1) throw new HttpError(409, 'scan_already_submitted', 'This scan was already submitted.');
+}
+
+function release(ctx: Ctx, scanId: string): void {
+  run(ctx.db, "UPDATE scan_sessions SET status = 'awaiting_selfie' WHERE id = ? AND status = 'processing'", scanId);
+}
+
+function reject(ctx: Ctx, scanId: string, reason: string): void {
+  run(ctx.db, "UPDATE scan_sessions SET status = 'rejected', failure_reason = ?, completed_at = ? WHERE id = ?", reason, ctx.now(), scanId);
+}
+
+/** Re-checks the attendance state at submission time (another scan may have completed meanwhile). */
+function recheck(ctx: Ctx, user: Row, scan: Row, settings: Settings): NextEvent {
+  const branch = one(ctx.db, 'SELECT timezone FROM branches WHERE id = ?', scan.branch_id)!;
+  let next: NextEvent;
+  try {
+    next = resolveNextEvent(ctx, user, scan.branch_id, branch.timezone, settings);
+  } catch (e) {
+    reject(ctx, scan.id, e instanceof HttpError ? e.code : 'error');
+    throw e;
+  }
+  if (next.type !== scan.event_type) {
+    reject(ctx, scan.id, 'state_changed');
+    throw new HttpError(409, 'state_changed', 'Your attendance changed during this scan. Please scan again.');
+  }
+  return next;
+}
+
+function resultPayload(ctx: Ctx, scan: Row, rec: { eventId: string; serverTime: number }, verification: string, flags: string[]) {
+  const branch = one(ctx.db, 'SELECT name FROM branches WHERE id = ?', scan.branch_id);
+  return {
+    result: verification === 'captured' ? 'recorded' : 'pending_review',
+    eventType: scan.event_type,
+    serverTime: rec.serverTime,
+    branchName: branch?.name,
+    verificationStatus: verification,
+    reviewReasons: flags,
+  };
+}
+
+export function scanRoutes(ctx: Ctx): Router {
+  const r = Router();
+  r.use('/scan', noStore, requireAuth());
+
+  r.post('/scan/start', (req, res) => {
+    const auth = getAuth(req);
+    ctx.limiter.enforce(`scan-user:${auth.user.id}`, 20, 60_000);
+    ctx.limiter.enforce(`scan-ip:${clientIp(req)}`, 120, 60_000);
+    const settings = getSettings(ctx);
+    if (auth.session.reauth_required) throw new HttpError(401, 'reauth_required', 'For your security, please confirm your password before scanning.');
+    if (!auth.user.notice_ack_at) throw new HttpError(403, 'notice_required', 'Please read the photo notice first.');
+
+    let qr: Row;
+    try {
+      qr = validateQr(ctx, req.body?.qr);
+    } catch (e) {
+      if (e instanceof HttpError) recordScanFailure(ctx, auth, e.code, settings);
+      throw e;
+    }
+    const branch = one(ctx.db, 'SELECT * FROM branches WHERE id = ?', qr.branch_id)!;
+    const flags: string[] = [];
+    const device = currentDevice(ctx, req, auth.user.id);
+    if (settings.device_policy === 'flag' && (!device || device.status !== 'trusted')) flags.push('untrusted_device');
+    if (auth.user.branch_id && auth.user.branch_id !== branch.id) flags.push('other_branch');
+    const loc = evaluateLocation(branch, req.body?.location, settings);
+    flags.push(...loc.flags);
+    if (loc.status === 'outside') raiseAlert(ctx, 'outside_geofence', 'low', auth.user.id, { distanceM: loc.distance }, branch.id);
+    if (implausibleTravel(ctx, auth.user.id, branch, settings)) {
+      flags.push('implausible_travel');
+      raiseAlert(ctx, 'implausible_travel', 'high', auth.user.id, { toBranch: branch.code }, branch.id);
+    }
+    const recentFailures = one(ctx.db, 'SELECT COUNT(*) AS n FROM scan_failures WHERE user_id = ? AND created_at > ?', auth.user.id, ctx.now() - 10 * 60_000);
+    if (Number(recentFailures?.n) >= 3) flags.push('recent_failed_scans');
+
+    const next = resolveNextEvent(ctx, auth.user, branch.id, branch.timezone, settings);
+    if (next.outsideSchedule && settings.outside_schedule_policy === 'flag') flags.push('outside_schedule');
+
+    const nonce = randomToken(32);
+    const id = newId();
+    const now = ctx.now();
+    tx(ctx.db, () => {
+      const reused = one(ctx.db, 'SELECT 1 FROM scan_sessions WHERE qr_token_id = ? AND user_id = ?', qr.id, auth.user.id);
+      if (reused) throw new HttpError(409, 'qr_reused', 'You already used this code. Wait for the next code on the screen.');
+      if (qr.single_use && !consumeQr(ctx, qr.id)) throw new HttpError(400, 'qr_used', 'This code was already used. Scan the new code on the screen.');
+      run(
+        ctx.db,
+        `INSERT INTO scan_sessions (id, user_id, auth_session_id, device_id, qr_token_id, branch_id, event_type, nonce_hash, status,
+          risk_flags, location_status, distance_m, location_accuracy_m, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_selfie', ?, ?, ?, ?, ?, ?)`,
+        id,
+        auth.user.id,
+        auth.session.id,
+        device?.id ?? null,
+        qr.id,
+        branch.id,
+        next.type,
+        sha256(nonce),
+        JSON.stringify(flags),
+        loc.status,
+        loc.distance,
+        loc.accuracy,
+        now,
+        now + settings.scan_session_ttl_seconds * 1000,
+      );
+    });
+    audit(ctx, auth.actor, 'scan.started', { type: 'scan_session', id }, { eventType: next.type, branchId: branch.id, flags });
+    res.json({
+      scanSessionId: id,
+      nonce,
+      eventType: next.type,
+      branchName: branch.name,
+      expiresInSeconds: settings.scan_session_ttl_seconds,
+      selfieRequired: !auth.user.selfie_exempt,
+      exceptionsAllowed: settings.allow_selfie_exceptions || !!auth.user.selfie_exempt,
+      openShiftSince: next.openShift?.effective_in_at ?? next.openShift?.clock_in_at ?? null,
+    });
+  });
+
+  r.post(
+    '/scan/:id/selfie',
+    express.raw({ type: ['image/jpeg'], limit: MAX_SELFIE_BYTES }),
+    (req, res) => {
+      const { auth, scan } = bindScanSession(ctx, req);
+      ctx.limiter.enforce(`selfie:${auth.user.id}`, 10, 60_000);
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) throw new HttpError(400, 'selfie_missing', 'No photo was received. Please take it again.');
+      claim(ctx, scan.id);
+      let prepared;
+      try {
+        prepared = prepareSelfie(req.body);
+      } catch (e) {
+        release(ctx, scan.id); // a bad capture can be retried within the same scan session
+        audit(ctx, auth.actor, 'scan.selfie_invalid', { type: 'scan_session', id: scan.id });
+        throw e;
+      }
+      const settings = getSettings(ctx);
+      const next = recheck(ctx, auth.user, scan, settings);
+      const flags: string[] = JSON.parse(scan.risk_flags);
+      const verification = flags.length ? 'pending_review' : 'captured';
+      let rec;
+      try {
+        writeSelfieFile(ctx, prepared.id, prepared.storageKey, prepared.stripped);
+        rec = tx(ctx.db, () => {
+          run(
+            ctx.db,
+            'INSERT INTO selfies (id, user_id, scan_session_id, storage_key, sha256, byte_size, width, height, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            prepared.id,
+            auth.user.id,
+            scan.id,
+            prepared.storageKey,
+            prepared.sha256,
+            prepared.stripped.length,
+            prepared.width,
+            prepared.height,
+            ctx.now(),
+          );
+          const out = recordEvent(ctx, {
+            user: auth.user,
+            branchId: scan.branch_id,
+            tz: one(ctx.db, 'SELECT timezone FROM branches WHERE id = ?', scan.branch_id)!.timezone,
+            scanSessionId: scan.id,
+            next,
+            verificationStatus: verification,
+            riskFlags: flags,
+            selfieId: prepared.id,
+          });
+          run(ctx.db, "UPDATE scan_sessions SET status = 'completed', completed_at = ? WHERE id = ?", ctx.now(), scan.id);
+          return out;
+        });
+      } catch (e) {
+        removeSelfieFile(ctx, prepared.storageKey);
+        reject(ctx, scan.id, e instanceof HttpError ? e.code : 'error');
+        throw e;
+      }
+      audit(ctx, auth.actor, `attendance.${scan.event_type}`, { type: 'event', id: rec.eventId }, { verification, flags });
+      res.json(resultPayload(ctx, scan, rec, verification, flags));
+    },
+  );
+
+  r.post('/scan/:id/exception', (req, res) => {
+    const { auth, scan } = bindScanSession(ctx, req);
+    const settings = getSettings(ctx);
+    const category = oneOf(req.body?.category, 'category', EXCEPTION_CATEGORIES);
+    if (category === 'standing_exemption' ? !auth.user.selfie_exempt : !settings.allow_selfie_exceptions) {
+      throw new HttpError(403, 'exception_not_allowed', 'Photo exceptions are not enabled. Ask an Admin for help.');
+    }
+    const note =
+      category === 'standing_exemption'
+        ? `Standing exemption: ${auth.user.selfie_exempt_reason ?? ''}`.slice(0, 500)
+        : str(req.body?.note, 'note', { min: 5, max: 500 });
+    claim(ctx, scan.id);
+    const next = recheck(ctx, auth.user, scan, settings);
+    const flags: string[] = JSON.parse(scan.risk_flags);
+    let rec;
+    try {
+      rec = tx(ctx.db, () => {
+        const out = recordEvent(ctx, {
+          user: auth.user,
+          branchId: scan.branch_id,
+          tz: one(ctx.db, 'SELECT timezone FROM branches WHERE id = ?', scan.branch_id)!.timezone,
+          scanSessionId: scan.id,
+          next,
+          verificationStatus: 'exception',
+          riskFlags: flags,
+          selfieId: null,
+          exceptionCategory: category,
+          exceptionNote: note,
+        });
+        run(ctx.db, "UPDATE scan_sessions SET status = 'completed', completed_at = ? WHERE id = ?", ctx.now(), scan.id);
+        return out;
+      });
+    } catch (e) {
+      reject(ctx, scan.id, e instanceof HttpError ? e.code : 'error');
+      throw e;
+    }
+    audit(ctx, auth.actor, 'attendance.selfie_exception', { type: 'event', id: rec.eventId }, { category, eventType: scan.event_type });
+    res.json(resultPayload(ctx, scan, rec, 'exception', flags));
+  });
+
+  r.post('/scan/:id/cancel', (req, res) => {
+    const { scan } = bindScanSession(ctx, req);
+    run(ctx.db, "UPDATE scan_sessions SET status = 'rejected', failure_reason = 'cancelled', completed_at = ? WHERE id = ? AND status = 'awaiting_selfie'", ctx.now(), scan.id);
+    res.json({ ok: true });
+  });
+
+  return r;
+}
