@@ -267,6 +267,10 @@ are created or stored. If an organisation wants to consider them, treat it as a 
   selfies, and never use them for any other purpose. Passkeys (WebAuthn) are a better first step
   for stronger, privacy-preserving device-bound sign-in.
 
+## Branding
+
+The logo (scan brackets, a person and a check, meaning "present") lives in `branding/` as vector SVG. `npm run build-icons` regenerates every icon from it: the iOS and Android app icons (including the Android adaptive and themed versions), the splash screen, the web favicon and the touch icons.
+
 ## Mobile app (Expo)
 
 `mobile/` contains a native iOS/Android employee app built with Expo SDK 58. It uses the same API:

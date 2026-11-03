@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><rect width="1024" height="1024" fill="#D7F3E6"/><g transform="translate(71.68 71.68) scale(0.86)">
+  <defs>
+    <mask id="ring" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect width="1024" height="1024" fill="#fff"/>
+      <circle cx="697" cy="628" r="160" fill="#000"/>
+    </mask>
+    <mask id="tick" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect width="1024" height="1024" fill="#fff"/>
+      <path d="M636 628 L680 672 L762 588" fill="none" stroke="#000" stroke-width="46" stroke-linecap="round" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <g fill="none" stroke="#6253C9" stroke-width="66" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M161 327 V252 A84 84 0 0 1 245 168 H327"/>
+    <path d="M697 168 H779 A84 84 0 0 1 863 252 V327"/>
+    <path d="M161 697 V772 A84 84 0 0 0 245 856 H327"/>
+    <path d="M697 856 H779 A84 84 0 0 0 863 772 V697"/>
+  </g>
+  <g mask="url(#ring)" fill="#6253C9">
+    <circle cx="512" cy="394" r="138"/>
+    <path d="M268 700 C268 606 380 538 512 538 C644 538 756 606 756 700 V706 Q756 724 738 724 H286 Q268 724 268 706 Z"/>
+  </g>
+  <circle cx="697" cy="628" r="132" fill="#6253C9"/>
+  <path d="M636 628 L680 672 L762 588" fill="none" stroke="#FFFFFF" stroke-width="46" stroke-linecap="round" stroke-linejoin="round"/></g></svg>

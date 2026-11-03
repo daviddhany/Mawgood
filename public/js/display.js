@@ -46,7 +46,7 @@ function frame() {
   const lang = h('button', { class: 'btn btn-ghost display-lang', onclick: () => { setLocale(currentLocale() === 'ar' ? 'en' : 'ar'); start(); } }, currentLocale() === 'ar' ? 'English' : 'العربية');
   mount(
     root,
-    h('header', { class: 'display-head' }, org, branch),
+    h('header', { class: 'display-head' }, h('img', { class: 'display-logo', src: '/logo.svg', alt: '' }), org, branch),
     qr,
     h('div', { class: 'display-bar', 'aria-hidden': 'true' }, bar),
     count,

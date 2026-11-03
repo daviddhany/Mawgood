@@ -1,10 +1,9 @@
 import { useState } from 'react';
-import { KeyboardAvoidingView, Platform, View } from 'react-native';
+import { Image, KeyboardAvoidingView, Platform, View } from 'react-native';
 import { Button, Card, Field, H1, Notice, Row, Screen, Txt } from '@/components/ui';
 import { BASE_URL } from '@/lib/api';
 import { errorText, useI18n } from '@/lib/i18n';
 import { useSession } from '@/lib/session';
-import { useColors } from '@/lib/theme';
 
 export default function SignIn() {
   const { me } = useSession();
@@ -21,17 +20,11 @@ export default function SignIn() {
 }
 
 function Brand() {
-  const c = useColors();
-  const { row } = useI18n();
   return (
-    <View style={{ flexDirection: row, alignItems: 'center', gap: 10, marginTop: 24, marginBottom: 8 }}>
-      <View style={{ width: 40, height: 40, borderRadius: 11, backgroundColor: c.primary, alignItems: 'center', justifyContent: 'center' }}>
-        <Txt color={c.primaryInk} bold center style={{ fontSize: 20 }}>
-          H
-        </Txt>
-      </View>
-      <Txt bold style={{ fontSize: 22 }}>
-        Hadir
+    <View style={{ alignItems: 'center', gap: 6, marginTop: 28, marginBottom: 8 }}>
+      <Image source={require('../../assets/logo.png')} style={{ width: 96, height: 96 }} accessibilityLabel="Hadir" />
+      <Txt bold center style={{ fontSize: 26, lineHeight: 32 }}>
+        Hadir · حاضر
       </Txt>
     </View>
   );

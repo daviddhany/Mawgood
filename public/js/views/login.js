@@ -4,7 +4,7 @@ import { navigate, state } from '../state.js';
 import { errorMessage, h, mount } from '../ui.js';
 
 function card(title, ...children) {
-  return h('div', { class: 'auth' }, h('div', { class: 'auth-card' }, h('div', { class: 'brand brand-lg' }, h('span', { class: 'logo', 'aria-hidden': 'true' }, 'H'), h('span', null, 'Hadir')), h('h1', null, title), ...children));
+  return h('div', { class: 'auth' }, h('div', { class: 'auth-card' }, h('div', { class: 'brand brand-lg' }, h('img', { class: 'logo', src: '/logo.svg', alt: '' }), h('span', null, 'Hadir')), h('h1', null, title), ...children));
 }
 
 function field(label, input) {

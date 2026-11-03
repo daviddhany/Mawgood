@@ -90,7 +90,7 @@ function shell(content) {
     h(
       'header',
       { class: 'topbar' },
-      h('div', { class: 'brand' }, h('span', { class: 'logo', 'aria-hidden': 'true' }, 'H'), h('span', null, state.me.org.name)),
+      h('div', { class: 'brand' }, h('img', { class: 'logo', src: '/logo.svg', alt: '' }), h('span', null, state.me.org.name)),
       h('div', { class: 'topbar-actions' }, h('span', { class: 'who' }, state.me.user.fullName), langBtn, out),
     ),
     nav,

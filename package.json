@@ -15,7 +15,8 @@
     "retention": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/cli/retention.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 \"tests/**/*.test.ts\"",
-    "seed-demo": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/cli/seed-demo.ts"
+    "seed-demo": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/cli/seed-demo.ts",
+    "build-icons": "node --disable-warning=ExperimentalWarning branding/build-icons.ts"
   },
   "dependencies": {
     "express": "5.1.0",
@@ -23,6 +24,7 @@
     "qrcode": "1.5.4"
   },
   "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
     "@types/express": "5.0.3",
     "@types/node": "24.3.0",
     "@types/qrcode": "1.5.5",

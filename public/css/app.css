@@ -129,7 +129,9 @@ textarea { resize: vertical; }
 .who { color: var(--muted); font-size: .875rem; margin-inline-end: .5rem; }
 .brand { display: flex; align-items: center; gap: .5rem; font-weight: 800; }
 .brand-lg { font-size: 1.3rem; margin-block-end: 1rem; }
-.logo { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--primary); color: var(--primary-ink); font-weight: 900; }
+.logo { display: block; width: 36px; height: 36px; }
+.brand-lg .logo { width: 72px; height: 72px; }
+.brand-lg { flex-direction: column; text-align: center; }
 .main { padding: 1rem; max-width: 1180px; margin: 0 auto; outline: none; }
 .page-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem; }
 
@@ -284,7 +286,8 @@ textarea { resize: vertical; }
 /* ---------- QR display (kiosk) ---------- */
 .display-body { background: linear-gradient(160deg, var(--lavender), var(--mint)); color: var(--text); }
 .display { min-height: 100vh; display: grid; justify-items: center; align-content: center; gap: 1.1rem; padding: 1.5rem; text-align: center; }
-.display-head { display: grid; gap: .2rem; }
+.display-head { display: grid; gap: .2rem; justify-items: center; }
+.display-logo { width: 72px; height: 72px; margin-bottom: .4rem; }
 .display-org { font-size: 1.1rem; opacity: .8; }
 .display-branch { font-size: clamp(1.4rem, 3vw, 2.4rem); font-weight: 800; }
 .display-qr { width: min(72vmin, 560px); aspect-ratio: 1; background: #fff; border-radius: 28px; padding: 18px; box-shadow: var(--shadow); }
