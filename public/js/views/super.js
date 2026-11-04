@@ -1,6 +1,6 @@
 import { del, get, patch, post, put, qs } from '../api.js';
 import { t } from '../i18n.js';
-import { state } from '../state.js';
+import { navigate, state } from '../state.js';
 import { badge, empty, errorMessage, fmtDateTime, formModal, h, load, modal, mount, statusBadge, table, toast } from '../ui.js';
 import { withReauth } from './login.js';
 
@@ -23,7 +23,7 @@ export const superProfileTools = {
     const fields = [
       { name: 'fullName', label: t('people.name'), required: true },
       { name: 'email', label: t('people.email'), type: 'email', required: true },
-      { name: 'employeeNumber', label: t('people.number'), required: true },
+      { name: 'employeeNumber', label: t('people.number'), hint: t('people.numberAutoHint') },
       isSuper ? { name: 'role', label: t('people.role'), type: 'select', options: ['employee', 'admin', 'super_admin'].map((r) => ({ value: r, label: t(`role.${r}`) })) } : null,
       { name: 'branchId', label: t('people.branch'), type: 'select', options: opts(lookups.branches, '—') },
       { name: 'departmentId', label: t('people.department'), type: 'select', options: opts(lookups.departments, '—') },
@@ -86,8 +86,33 @@ export const superProfileTools = {
       h('button', { class: 'btn btn-secondary', onclick: edit }, t('users.edit')),
       !self && u.status === 'active' ? h('button', { class: 'btn btn-secondary', onclick: withReason(t('users.deactivate'), `/super/users/${u.id}/deactivate`) }, t('users.deactivate')) : null,
       u.status !== 'active' ? h('button', { class: 'btn btn-secondary', onclick: withReason(t('users.reactivate'), `/super/users/${u.id}/reactivate`) }, t('users.reactivate')) : null,
-      !self ? h('button', { class: 'btn btn-secondary', onclick: withReason(t('users.resetPassword'), `/super/users/${u.id}/reset-password`, (res) => showSecret(t('users.resetPassword'), t('users.tempPasswordIntro'), res.temporaryPassword)) }, t('users.resetPassword')) : null,
       !self && u.mfaEnabled ? h('button', { class: 'btn btn-secondary', onclick: withReason(t('users.resetMfa'), `/super/users/${u.id}/reset-mfa`) }, t('users.resetMfa')) : null,
+      ...superProfileTools.manageButtons(u, onDone),
+    ];
+  },
+
+  /** Reset password + delete. Admins get these for employees; Super Admins for anyone but themselves. */
+  manageButtons(u, onDone) {
+    const me = state.me.user;
+    const allowed = u.id !== me.id && (me.role === 'super_admin' || u.role === 'employee');
+    if (!allowed) return [];
+    const reasonField = [{ name: 'reason', label: t('common.reason'), type: 'textarea', required: true, min: 5 }];
+    const reset = () =>
+      formModal(t('users.resetPassword'), reasonField, async (v) => {
+        const res = await withReauth(() => post(`/admin/users/${u.id}/reset-password`, v));
+        showSecret(t('users.passwordResetDone'), t('users.tempPasswordIntro'), res.temporaryPassword);
+        onDone?.();
+      });
+    const remove = () =>
+      formModal(`${t('users.deleteTitle')} · ${u.fullName}`, [{ ...reasonField[0], hint: t('users.deleteHint') }], async (v) => {
+        const res = await withReauth(() => post(`/admin/users/${u.id}/delete`, v));
+        toast(res.result === 'deleted' ? t('users.deleted') : t('users.deactivatedInstead'), 'ok');
+        if (res.result === 'deleted') navigate('/admin/people');
+        else onDone?.();
+      }, t('users.delete'));
+    return [
+      h('button', { class: 'btn btn-secondary', onclick: reset }, t('users.resetPassword')),
+      h('button', { class: 'btn btn-secondary btn-danger', onclick: remove, title: t('users.deleteHint') }, t('users.delete')),
     ];
   },
 
@@ -120,7 +145,7 @@ export async function org() {
   const root = h('div', { class: 'stack' });
   const render = async () => {
     const data = await get('/super/org');
-    mount(root, h('h1', null, t('nav.org')), branchesSection(data, render), displaysSection(data, render), schedulesSection(data, render), departmentsSection(data, render), holidaysSection(data, render));
+    mount(root, h('h1', null, t('nav.org')), branchesSection(data, render), state.me.user.role === 'super_admin' ? displaysSection(data, render) : null, schedulesSection(data, render), departmentsSection(data, render), holidaysSection(data, render));
   };
   await render();
   return root;
@@ -266,14 +291,29 @@ function schedulesSection(data, rerender) {
 }
 
 function departmentsSection(data, rerender) {
+  const fields = (d) => [
+    { name: 'name', label: t('org.departmentName'), required: true, value: d?.name },
+    { name: 'code', label: t('org.departmentCode'), required: true, value: d?.code ?? '', hint: t('org.departmentCodeHint') },
+  ];
+  const withUpper = (v) => ({ ...v, code: v.code.toUpperCase() });
   return section(
     t('org.departments'),
-    h('button', { class: 'btn btn-primary btn-small', onclick: () => formModal(t('org.addDepartment'), [{ name: 'name', label: t('org.departmentName'), required: true }], async (v) => { await post('/super/departments', v); rerender(); }) }, t('org.addDepartment')),
+    h('button', { class: 'btn btn-primary btn-small', onclick: () => formModal(t('org.addDepartment'), fields(null), async (v) => { await post('/super/departments', withUpper(v)); rerender(); }) }, t('org.addDepartment')),
     table(
       [
         { label: t('org.departmentName'), render: (d) => d.name },
+        { label: t('org.departmentCode'), render: (d) => (d.code ? h('code', null, d.code) : '—') },
         { label: t('people.status'), render: (d) => statusBadge(d.active ? 'active' : 'deactivated') },
-        { label: '', render: (d) => h('button', { class: 'btn btn-small btn-ghost', onclick: async () => { await patch(`/super/departments/${d.id}`, { active: !d.active }); rerender(); } }, d.active ? t('org.deactivate') : t('org.activate')) },
+        {
+          label: '',
+          render: (d) =>
+            h(
+              'div',
+              { class: 'row' },
+              h('button', { class: 'btn btn-small btn-ghost', onclick: () => formModal(t('org.editDepartment'), fields(d), async (v) => { await patch(`/super/departments/${d.id}`, withUpper(v)); rerender(); }) }, t('common.edit')),
+              h('button', { class: 'btn btn-small btn-ghost', onclick: async () => { await patch(`/super/departments/${d.id}`, { active: !d.active }); rerender(); } }, d.active ? t('org.deactivate') : t('org.activate')),
+            ),
+        },
       ],
       data.departments,
     ),
@@ -283,7 +323,7 @@ function departmentsSection(data, rerender) {
 function holidaysSection(data, rerender) {
   return section(
     t('org.holidays'),
-    h('button', { class: 'btn btn-primary btn-small', onclick: () => formModal(t('org.addHoliday'), [{ name: 'date', label: t('help.date'), type: 'date', required: true }, { name: 'name', label: t('org.holidayName'), required: true }, { name: 'branchId', label: t('people.branch'), type: 'select', options: opts(data.branches, t('org.allBranches')) }], async (v) => { await post('/super/holidays', { ...v, branchId: v.branchId || null }); rerender(); }) }, t('org.addHoliday')),
+    h('button', { class: 'btn btn-primary btn-small', onclick: () => formModal(t('org.addHoliday'), [{ name: 'date', label: t('org.holidayFrom'), type: 'date', required: true }, { name: 'dateTo', label: t('org.holidayTo'), type: 'date', hint: t('org.holidayToHint') }, { name: 'name', label: t('org.holidayName'), required: true }, { name: 'branchId', label: t('people.branch'), type: 'select', options: opts(data.branches, t('org.allBranches')) }], async (v) => { await post('/super/holidays', { ...v, dateTo: v.dateTo || undefined, branchId: v.branchId || null }); rerender(); }) }, t('org.addHoliday')),
     table(
       [
         { label: t('help.date'), render: (x) => x.date },

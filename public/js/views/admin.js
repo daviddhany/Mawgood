@@ -59,7 +59,7 @@ export function feedCard(e, onChanged) {
       { class: 'feed-body' },
       h('div', { class: 'feed-name' }, personLink(e.userId, e.employeeName)),
       h('div', { class: 'feed-meta' }, [e.employeeNumber, e.department, e.branchName].filter(Boolean).join(' · ')),
-      h('div', { class: 'feed-when' }, h('span', { class: `feed-type ${isIn ? 'in' : 'out'}` }, t(`event.${e.eventType}`)), h('span', { class: 'feed-time' }, fmtTime(e.serverTime))),
+      h('div', { class: 'feed-when' }, h('span', { class: `feed-type ${isIn ? 'in' : 'out'}` }, t(`event.${e.eventType}`)), h('span', { class: 'feed-time' }, fmtTime(e.serverTime)), e.lateMinutes ? h('span', { class: 'feed-late' }, t('home.lateBy', { n: e.lateMinutes })) : null, e.earlyLeaveMinutes ? h('span', { class: 'feed-late' }, t('shift.earlyLeave', { n: e.earlyLeaveMinutes })) : null),
       rejected ? badge(t('feed.rejected'), 'bad') : null,
       e.exceptionCategory ? h('div', { class: 'small muted' }, `${t(`exception.${e.exceptionCategory}`)}${e.exceptionNote ? ': ' + e.exceptionNote : ''}`) : null,
       flags.length ? h('div', { class: 'flags' }, flags.map((f) => badge(t(`flag.${f}`), 'warn'))) : null,
@@ -308,7 +308,7 @@ export async function profile(id) {
           h('dd', null, u.email),
           u.selfieExempt ? [h('dt', null, t('people.selfieExempt')), h('dd', null, u.selfieExemptReason || '')] : null,
         ),
-        h('div', { class: 'row' }, h('button', { class: 'btn btn-secondary', onclick: () => download(`/admin/users/${id}/export.csv${qs({ from, to })}`, `attendance-${u.employeeNumber}-${from}-${to}.csv`) }, t('export.csv')), isSuper() ? superProfileTools.editButtons(u, lookups, refresh) : null),
+        h('div', { class: 'row' }, h('button', { class: 'btn btn-secondary', onclick: () => download(`/admin/users/${id}/export.csv${qs({ from, to })}`, `attendance-${u.employeeNumber}-${from}-${to}.csv`) }, t('export.csv')), isSuper() ? superProfileTools.editButtons(u, lookups, refresh) : superProfileTools.manageButtons(u, refresh)),
       ),
     );
     load(body, async () => {

@@ -26,9 +26,10 @@ const ADMIN_ROUTES = [
   [/^\/admin\/exceptions$/, admin.exceptions],
   [/^\/admin\/corrections$/, admin.corrections],
   [/^\/admin\/alerts$/, admin.alerts],
+  // Departments, locations, working hours and holidays (kiosk screens stay Super Admin only).
+  [/^\/admin\/org$/, superAdmin.org],
 ];
 const SUPER_ROUTES = [
-  [/^\/admin\/org$/, superAdmin.org],
   [/^\/admin\/settings$/, superAdmin.settings],
   [/^\/admin\/audit$/, superAdmin.audit],
 ];
@@ -48,8 +49,8 @@ state.refreshMe = refreshMe;
 function navItems() {
   const items = [];
   if (isAdmin()) {
-    items.push(['/admin', t('nav.dashboard')], ['/admin/attendance', t('nav.attendance')], ['/admin/people', t('nav.people')], ['/admin/reviews', t('nav.reviews')], ['/admin/exceptions', t('nav.exceptions')], ['/admin/corrections', t('nav.corrections')], ['/admin/alerts', t('nav.alerts')]);
-    if (isSuper()) items.push(['/admin/org', t('nav.org')], ['/admin/settings', t('nav.settings')], ['/admin/audit', t('nav.audit')]);
+    items.push(['/admin', t('nav.dashboard')], ['/admin/attendance', t('nav.attendance')], ['/admin/people', t('nav.people')], ['/admin/reviews', t('nav.reviews')], ['/admin/exceptions', t('nav.exceptions')], ['/admin/corrections', t('nav.corrections')], ['/admin/alerts', t('nav.alerts')], ['/admin/org', t('nav.org')]);
+    if (isSuper()) items.push(['/admin/settings', t('nav.settings')], ['/admin/audit', t('nav.audit')]);
     items.push(['/app', t('nav.myAttendance')]);
   } else {
     items.push(['/app', t('nav.home')], ['/app/history', t('nav.history')], ['/app/help', t('nav.help')], ['/app/account', t('nav.account')]);

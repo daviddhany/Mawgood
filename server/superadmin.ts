@@ -1,17 +1,17 @@
 import { Router } from 'express';
 import { userSummary } from './admin.ts';
-import { createUserHandler, refExists, ROLES, tempPassword } from './accounts.ts';
+import { createUserHandler, refExists, resetPasswordHandler, ROLES } from './accounts.ts';
 import { audit } from './audit.ts';
 import { revokeUserSessions } from './auth.ts';
 import type { Ctx } from './context.ts';
 import { HttpError } from './context.ts';
 import { hashPassword, newId } from './crypto.ts';
 import { all, one, run, tx, type Row } from './db.ts';
-import { bool, getAuth, idParam, intIn, noStore, oneOf, reason, requireAuth, requireRecentAuth, str, SUPER_ROLES } from './http.ts';
+import { ADMIN_ROLES, bool, getAuth, idParam, intIn, noStore, oneOf, reason, requireAuth, requireRecentAuth, str, SUPER_ROLES } from './http.ts';
 import { createDisplayPairing } from './qr.ts';
 import { runRetention } from './selfies.ts';
 import { getSettings, saveSettings, validateSettingsPatch } from './settings.ts';
-import { isDate, isHHMM, isValidTimeZone } from './time.ts';
+import { dateRange, isDate, isHHMM, isValidTimeZone } from './time.ts';
 
 function activeSuperAdmins(ctx: Ctx): number {
   return Number(one(ctx.db, "SELECT COUNT(*) AS n FROM users WHERE role = 'super_admin' AND status = 'active'")!.n);
@@ -19,7 +19,10 @@ function activeSuperAdmins(ctx: Ctx): number {
 
 export function superRoutes(ctx: Ctx): Router {
   const r = Router();
-  r.use('/super', noStore, requireAuth(SUPER_ROLES));
+  // Admins may manage the organisation structure (departments, locations, working hours, holidays).
+  // Everything else under /super (accounts, kiosk pairing, settings, audit, security) is Super Admin only.
+  const ADMIN_ORG_PATH = /^\/super\/(org|departments(\/[^/]+)?|branches(\/[^/]+)?|schedules(\/[^/]+)?|holidays(\/[^/]+)?)$/;
+  r.use('/super', noStore, (req, res, next) => requireAuth(ADMIN_ORG_PATH.test(req.originalUrl.split('?')[0].replace(/^\/api/, '')) ? ADMIN_ROLES : SUPER_ROLES)(req, res, next));
   const recent = requireRecentAuth(ctx);
 
   // ---------- Accounts ----------
@@ -98,18 +101,7 @@ export function superRoutes(ctx: Ctx): Router {
     res.json({ ok: true });
   });
 
-  r.post('/super/users/:id/reset-password', recent, async (req, res) => {
-    const auth = getAuth(req);
-    const u = one(ctx.db, 'SELECT * FROM users WHERE id = ?', idParam(req.params.id));
-    if (!u) throw new HttpError(404, 'not_found', 'Not found.');
-    if (u.id === auth.user.id) throw new HttpError(403, 'use_password_change', 'Use “Change password” for your own account.');
-    const why = reason(req.body?.reason);
-    const password = tempPassword();
-    run(ctx.db, 'UPDATE users SET password_hash = ?, must_change_password = 1, failed_login_count = 0, locked_until = NULL, updated_at = ? WHERE id = ?', await hashPassword(password, ctx.config.scryptN), ctx.now(), u.id);
-    revokeUserSessions(ctx, u.id, 'password_reset');
-    audit(ctx, auth.actor, 'user.password_reset', { type: 'user', id: u.id }, { reason: why });
-    res.json({ temporaryPassword: password });
-  });
+  r.post('/super/users/:id/reset-password', recent, resetPasswordHandler(ctx));
 
   r.post('/super/users/:id/reset-mfa', recent, (req, res) => {
     const auth = getAuth(req);
@@ -166,7 +158,8 @@ export function superRoutes(ctx: Ctx): Router {
 
   // ---------- Organisation: branches, displays, departments, schedules, holidays ----------
 
-  r.get('/super/org', (_req, res) => {
+  r.get('/super/org', (req, res) => {
+    const isSuper = getAuth(req).user.role === 'super_admin';
     res.json({
       branches: all(ctx.db, 'SELECT * FROM branches ORDER BY name'),
       departments: all(ctx.db, 'SELECT * FROM departments ORDER BY name'),
@@ -175,7 +168,7 @@ export function superRoutes(ctx: Ctx): Router {
         segments: all(ctx.db, 'SELECT weekday, start_time, end_time FROM schedule_segments WHERE schedule_id = ? ORDER BY weekday, start_time', s.id),
       })),
       holidays: all(ctx.db, 'SELECT h.*, b.name AS branch_name FROM holidays h LEFT JOIN branches b ON b.id = h.branch_id ORDER BY date DESC LIMIT 200'),
-      displays: all(ctx.db, "SELECT d.id, d.name, d.status, d.branch_id, d.created_at, d.last_seen_at, d.pairing_expires_at, b.name AS branch_name FROM display_devices d JOIN branches b ON b.id = d.branch_id WHERE d.status != 'revoked' ORDER BY d.created_at DESC"),
+      displays: !isSuper ? [] : all(ctx.db, "SELECT d.id, d.name, d.status, d.branch_id, d.created_at, d.last_seen_at, d.pairing_expires_at, b.name AS branch_name FROM display_devices d JOIN branches b ON b.id = d.branch_id WHERE d.status != 'revoked' ORDER BY d.created_at DESC"),
     });
   });
 
@@ -249,24 +242,38 @@ export function superRoutes(ctx: Ctx): Router {
     res.json({ ok: true });
   });
 
+  /** Department code: 2-6 letters/digits, used as the employee-number prefix (OPS -> OPS-0001). */
+  function departmentCode(v: unknown, excludeId?: string): string {
+    const code = str(v, 'code', { max: 6 }).toUpperCase();
+    if (!/^[A-Z0-9]{2,6}$/.test(code)) throw new HttpError(400, 'invalid_department_code', 'Use 2 to 6 letters or digits.', { field: 'code' });
+    if (code === 'EMP') throw new HttpError(400, 'invalid_department_code', 'EMP is reserved for people without a department.', { field: 'code' });
+    if (one(ctx.db, 'SELECT 1 FROM departments WHERE code = ? AND id != ?', code, excludeId ?? '')) throw new HttpError(409, 'duplicate', 'Another department uses this code.');
+    return code;
+  }
+
   r.post('/super/departments', (req, res) => {
     const auth = getAuth(req);
     const name = str(req.body?.name, 'name', { max: 100 });
+    const code = departmentCode(req.body?.code);
     if (one(ctx.db, 'SELECT 1 FROM departments WHERE name = ?', name)) throw new HttpError(409, 'duplicate', 'This department exists.');
     const id = newId();
-    run(ctx.db, 'INSERT INTO departments (id, name, created_at) VALUES (?, ?, ?)', id, name, ctx.now());
-    audit(ctx, auth.actor, 'department.created', { type: 'department', id }, { name });
+    run(ctx.db, 'INSERT INTO departments (id, name, code, created_at) VALUES (?, ?, ?, ?)', id, name, code, ctx.now());
+    audit(ctx, auth.actor, 'department.created', { type: 'department', id }, { name, code });
     res.status(201).json({ id });
   });
 
   r.patch('/super/departments/:id', (req, res) => {
     const auth = getAuth(req);
     const id = idParam(req.params.id);
-    const name = 'name' in (req.body ?? {}) ? str(req.body.name, 'name', { max: 100 }) : undefined;
-    const active = 'active' in (req.body ?? {}) ? (bool(req.body.active, 'active') ? 1 : 0) : undefined;
+    if (!one(ctx.db, 'SELECT 1 FROM departments WHERE id = ?', id)) throw new HttpError(404, 'not_found', 'Not found.');
+    const b = req.body ?? {};
+    const name = 'name' in b ? str(b.name, 'name', { max: 100 }) : undefined;
+    const code = 'code' in b ? departmentCode(b.code, id) : undefined;
+    const active = 'active' in b ? (bool(b.active, 'active') ? 1 : 0) : undefined;
     if (name !== undefined) run(ctx.db, 'UPDATE departments SET name = ? WHERE id = ?', name, id);
+    if (code !== undefined) run(ctx.db, 'UPDATE departments SET code = ? WHERE id = ?', code, id);
     if (active !== undefined) run(ctx.db, 'UPDATE departments SET active = ? WHERE id = ?', active, id);
-    audit(ctx, auth.actor, 'department.updated', { type: 'department', id }, { name, active });
+    audit(ctx, auth.actor, 'department.updated', { type: 'department', id }, { name, code, active });
     res.json({ ok: true });
   });
 
@@ -321,16 +328,26 @@ export function superRoutes(ctx: Ctx): Router {
   r.post('/super/holidays', (req, res) => {
     const auth = getAuth(req);
     if (!isDate(req.body?.date)) throw new HttpError(400, 'invalid_input', 'Date is invalid', { field: 'date' });
+    // Optional "until" date marks a range (e.g. a 4-day Eid) in one step; days already marked are skipped.
+    const until = req.body?.dateTo ? req.body.dateTo : req.body.date;
+    if (!isDate(until) || until < req.body.date) throw new HttpError(400, 'invalid_input', 'The end date must be on or after the start date', { field: 'dateTo' });
+    const days = dateRange(req.body.date, until, 32);
+    if (days[days.length - 1] !== until) throw new HttpError(400, 'invalid_range', 'Mark at most 31 days at once.');
     const name = str(req.body?.name, 'name', { max: 100 });
     const branchId = refExists(ctx, 'branches', req.body?.branchId);
-    const id = newId();
-    try {
-      run(ctx.db, 'INSERT INTO holidays (id, date, name, branch_id, created_at) VALUES (?, ?, ?, ?, ?)', id, req.body.date, name, branchId, ctx.now());
-    } catch {
-      throw new HttpError(409, 'duplicate', 'A holiday already exists on this date.');
-    }
-    audit(ctx, auth.actor, 'holiday.created', { type: 'holiday', id }, { date: req.body.date, name, branchId });
-    res.status(201).json({ id });
+    const created = tx(ctx.db, () => {
+      const ids: string[] = [];
+      for (const date of days) {
+        if (one(ctx.db, "SELECT 1 FROM holidays WHERE date = ? AND IFNULL(branch_id, '') = IFNULL(?, '')", date, branchId)) continue;
+        const id = newId();
+        run(ctx.db, 'INSERT INTO holidays (id, date, name, branch_id, created_at) VALUES (?, ?, ?, ?, ?)', id, date, name, branchId, ctx.now());
+        ids.push(id);
+      }
+      return ids;
+    });
+    if (!created.length) throw new HttpError(409, 'duplicate', 'These days are already holidays.');
+    audit(ctx, auth.actor, 'holiday.created', { type: 'holiday', id: created[0] }, { from: req.body.date, to: until, days: created.length, name, branchId });
+    res.status(201).json({ id: created[0], ids: created });
   });
 
   r.delete('/super/holidays/:id', (req, res) => {

@@ -71,6 +71,8 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .btn-secondary:hover { background: var(--surface-2); }
 .btn-ghost { background: transparent; color: var(--primary); }
 .btn-ghost:hover { background: var(--primary-soft); }
+.btn-danger { color: var(--bad); border-color: var(--bad-soft); }
+.btn-danger:hover { background: var(--bad-soft); }
 .btn-small { min-height: 34px; padding: .3rem .7rem; font-size: .875rem; }
 .btn-block { width: 100%; }
 .btn-xl { min-height: 60px; font-size: 1.15rem; width: 100%; max-width: 420px; border-radius: var(--radius); }
@@ -277,6 +279,7 @@ textarea { resize: vertical; }
 .feed-type { padding: .15rem .6rem; border-radius: 99px; font-size: .8rem; font-weight: 700; }
 .feed-type.in { background: var(--mint); color: var(--ok); }
 .feed-type.out { background: var(--peach); color: var(--warn); }
+.feed-late { padding: .15rem .6rem; border-radius: 99px; font-size: .8rem; font-weight: 700; background: var(--bad-soft); color: var(--bad); }
 .feed-reject { justify-self: start; color: var(--bad); padding-inline: 0; }
 .feed-compact .feed-photo { width: 64px; height: 80px; border-radius: 12px; }
 .feed-compact .feed-time { font-size: 1.2rem; }

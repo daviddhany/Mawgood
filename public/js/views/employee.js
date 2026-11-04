@@ -305,6 +305,8 @@ export async function scan() {
           h('div', { class: 'result-icon', 'aria-hidden': 'true' }, ok ? '✓' : '…'),
           h('h1', null, ok ? t(`result.recorded.${res.eventType}`) : t('result.pending.title')),
           h('p', { class: 'result-time' }, `${fmtTime(res.serverTime)} · ${res.branchName}`),
+          res.lateMinutes ? h('p', { class: 'feed-late' }, t('home.lateBy', { n: res.lateMinutes })) : null,
+          res.earlyLeaveMinutes ? h('p', { class: 'feed-late' }, t('shift.earlyLeave', { n: res.earlyLeaveMinutes })) : null,
           !ok ? h('p', null, t('result.pending.body')) : null,
           !ok && res.reviewReasons?.length ? h('ul', { class: 'reasons' }, res.reviewReasons.filter((r) => FLAG_KEYS.includes(r)).map((r) => h('li', null, t(`flag.${r}`)))) : null,
           res.verificationStatus === 'exception' ? h('p', { class: 'small' }, t('result.exceptionNote')) : null,

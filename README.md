@@ -118,8 +118,10 @@ flags) · `exception` (no selfie, reason recorded) · `approved` / `rejected` (a
 | Dashboard, people, profiles, reports | | ✓ (not Super Admins) | ✓ |
 | Review scans / view photos | | ✓ (photos only if authorised reviewer) | ✓ |
 | Corrections (with reason) | | ✓ (never own records) | ✓ |
-| Create employee accounts | | ✓ | ✓ |
-| Create Admin / Super Admin accounts, edit roles, org setup, settings, sessions/devices, retention, audit log, alert acknowledgement | | | ✓ |
+| Create employee accounts (numbers auto-generated from the department code, e.g. OPS-0001) | | ✓ | ✓ |
+| Reset employee passwords; delete employees (deactivated instead if they have attendance history) | | ✓ | ✓ |
+| Departments, locations (branches), working hours (schedules), holidays | | ✓ | ✓ |
+| Create Admin / Super Admin accounts, edit roles, pair kiosk screens, settings, sessions/devices, retention, audit log, alert acknowledgement | | | ✓ |
 
 Admins can create employee accounts (with a password confirmation, a one-time temporary password and an audit entry). They cannot create Admin or Super Admin accounts, see or manage Super Admins, cannot review or correct their own
 attendance, and no endpoint lets anyone raise their own role. Every rule is enforced on the

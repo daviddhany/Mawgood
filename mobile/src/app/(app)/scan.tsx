@@ -10,7 +10,7 @@ import { router } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Image, Linking, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Button, Card, Field, H1, Loading, Notice, Row, Txt } from '@/components/ui';
+import { Badge, Button, Card, Field, H1, Loading, Notice, Row, Txt } from '@/components/ui';
 import { ApiError, deleteFile, get, post, uploadSelfie, withTimeout } from '@/lib/api';
 import { errorText, useI18n } from '@/lib/i18n';
 import { useSession } from '@/lib/session';
@@ -26,7 +26,7 @@ type ScanSession = {
   exceptionsAllowed: boolean;
   openShiftSince: number | null;
 };
-type Result = { result: 'recorded' | 'pending_review'; eventType: string; serverTime: number; branchName: string; verificationStatus: string; reviewReasons: string[] };
+type Result = { result: 'recorded' | 'pending_review'; eventType: string; serverTime: number; branchName: string; verificationStatus: string; reviewReasons: string[]; lateMinutes?: number; earlyLeaveMinutes?: number };
 type Problem = 'camera_denied' | 'camera_unavailable' | 'capture_failed';
 type Step =
   | { name: 'qr' }
@@ -377,6 +377,8 @@ export default function Scan() {
             <Txt center bold>
               {fmtTime(r.serverTime)} · {r.branchName}
             </Txt>
+            {r.lateMinutes ? <Badge label={t('home.lateBy', { n: r.lateMinutes })} tone="bad" /> : null}
+            {r.earlyLeaveMinutes ? <Badge label={t('shift.earlyLeave', { n: r.earlyLeaveMinutes })} tone="warn" /> : null}
             {!ok ? <Txt center>{t('result.pending.body')}</Txt> : null}
             {!ok
               ? r.reviewReasons

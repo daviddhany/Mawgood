@@ -323,6 +323,11 @@ const MIGRATIONS: string[] = [
   CREATE TRIGGER audit_append_only BEFORE UPDATE ON audit_log BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
   CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit_log BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
   `,
+  // 2: department codes, used as the prefix of generated employee numbers (e.g. OPS-0001).
+  `
+  ALTER TABLE departments ADD COLUMN code TEXT;
+  CREATE UNIQUE INDEX idx_departments_code ON departments(code) WHERE code IS NOT NULL;
+  `,
 ];
 
 export function openDb(file: string): DB {

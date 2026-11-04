@@ -120,7 +120,8 @@ function recheck(ctx: Ctx, user: Row, scan: Row, settings: Settings): NextEvent 
   return next;
 }
 
-function resultPayload(ctx: Ctx, scan: Row, rec: { eventId: string; serverTime: number }, verification: string, flags: string[], settings: Settings) {
+function resultPayload(ctx: Ctx, scan: Row, rec: { eventId: string; shiftId: string; serverTime: number }, verification: string, flags: string[], settings: Settings) {
+  const shift = one(ctx.db, 'SELECT late_minutes, early_leave_minutes FROM shifts WHERE id = ?', rec.shiftId);
   const waits = verification === 'pending_review' || (verification === 'exception' && settings.scan_review_policy === 'manual');
   const branch = one(ctx.db, 'SELECT name FROM branches WHERE id = ?', scan.branch_id);
   return {
@@ -130,6 +131,8 @@ function resultPayload(ctx: Ctx, scan: Row, rec: { eventId: string; serverTime: 
     branchName: branch?.name,
     verificationStatus: verification,
     reviewReasons: flags,
+    lateMinutes: scan.event_type === 'clock_in' ? (shift?.late_minutes ?? 0) : 0,
+    earlyLeaveMinutes: scan.event_type === 'clock_out' ? (shift?.early_leave_minutes ?? 0) : 0,
   };
 }
 

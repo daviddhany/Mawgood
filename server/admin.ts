@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { userTimeZone } from './attendance.ts';
-import { createUserHandler } from './accounts.ts';
+import { createUserHandler, deleteUserHandler, resetPasswordHandler } from './accounts.ts';
 import { audit } from './audit.ts';
 import type { Ctx } from './context.ts';
 import { HttpError } from './context.ts';
@@ -76,9 +76,10 @@ export function adminRoutes(ctx: Ctx): Router {
     const rows = all(
       ctx.db,
       `SELECT e.id, e.user_id, e.event_type, e.server_time, e.verification_status, e.risk_flags, e.exception_category, e.exception_note,
-              e.selfie_id, s.deleted_at AS selfie_deleted_at, u.full_name, u.employee_number, u.role, b.name AS branch_name, d.name AS department_name
+              e.selfie_id, s.deleted_at AS selfie_deleted_at, u.full_name, u.employee_number, u.role, b.name AS branch_name, d.name AS department_name,
+              sh.late_minutes, sh.early_leave_minutes, sh.clock_in_event_id, sh.clock_out_event_id
        FROM attendance_events e JOIN users u ON u.id = e.user_id JOIN branches b ON b.id = e.branch_id
-       LEFT JOIN departments d ON d.id = u.department_id LEFT JOIN selfies s ON s.id = e.selfie_id
+       LEFT JOIN departments d ON d.id = u.department_id LEFT JOIN selfies s ON s.id = e.selfie_id LEFT JOIN shifts sh ON sh.id = e.shift_id
        WHERE e.server_time >= ? AND e.server_time < ? AND e.server_time > ?
        ${auth.user.role === 'super_admin' ? '' : "AND u.role != 'super_admin'"}
        ORDER BY e.server_time DESC LIMIT 300`,
@@ -106,6 +107,9 @@ export function adminRoutes(ctx: Ctx): Router {
         hasSelfie: !!e.selfie_id && !e.selfie_deleted_at,
         selfieId: allowed && e.selfie_id && !e.selfie_deleted_at ? e.selfie_id : null,
         isOwn: e.user_id === auth.user.id,
+        // Lateness belongs to the clock-in that opened the shift; early leave to its clock-out.
+        lateMinutes: e.id === e.clock_in_event_id ? (e.late_minutes ?? 0) : 0,
+        earlyLeaveMinutes: e.id === e.clock_out_event_id ? (e.early_leave_minutes ?? 0) : 0,
       })),
     });
   });
@@ -142,6 +146,9 @@ export function adminRoutes(ctx: Ctx): Router {
 
   // Admins onboard employees; the shared handler enforces which roles each caller may create.
   r.post('/admin/users', requireRecentAuth(ctx), createUserHandler(ctx));
+  // Admins manage employees only; Super Admins anyone but themselves (see canManage).
+  r.post('/admin/users/:id/reset-password', requireRecentAuth(ctx), resetPasswordHandler(ctx));
+  r.post('/admin/users/:id/delete', requireRecentAuth(ctx), deleteUserHandler(ctx));
 
   r.get('/admin/users/:id', (req, res) => {
     const auth = getAuth(req);
