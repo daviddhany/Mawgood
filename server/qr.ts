@@ -5,7 +5,7 @@ import type { Ctx } from './context.ts';
 import { HttpError } from './context.ts';
 import { hmac, newId, randomToken, safeEqual, sha256 } from './crypto.ts';
 import { one, run, type Row } from './db.ts';
-import { clientIp, cookieNames, cookies, noStore, rateLimit, setCookie, str } from './http.ts';
+import { clientIp, cookieNames, cookies, gateState, maybeAuth, noStore, rateLimit, setCookie, str } from './http.ts';
 import { getSettings } from './settings.ts';
 
 /**
@@ -122,7 +122,39 @@ export function createDisplayPairing(ctx: Ctx, branchId: string, name: string, a
   return { id, pairingCode: `${code.slice(0, 5)}-${code.slice(5)}`, expiresAt };
 }
 
+/**
+ * A signed-in reception account shows its own branch's codes without a pairing code. It gets one
+ * display record (created on first use, kept in step with the account's branch), so every issued
+ * code stays traceable to that account.
+ */
+function receptionDisplay(ctx: Ctx, user: Row): Row {
+  if (!user.branch_id) throw new HttpError(409, 'reception_no_branch', 'This reception account has no branch. Ask the Super Admin to assign one.');
+  let display = one(ctx.db, 'SELECT * FROM display_devices WHERE user_id = ?', user.id);
+  if (!display) {
+    const id = newId();
+    run(
+      ctx.db,
+      "INSERT INTO display_devices (id, branch_id, name, status, created_by, created_at, user_id) VALUES (?, ?, ?, 'active', ?, ?, ?)",
+      id,
+      user.branch_id,
+      `Reception · ${user.full_name}`,
+      user.id,
+      ctx.now(),
+      user.id,
+    );
+    display = one(ctx.db, 'SELECT * FROM display_devices WHERE id = ?', id)!;
+  } else if (display.branch_id !== user.branch_id) {
+    // Moved to another branch: codes for the old branch stop working at once.
+    run(ctx.db, 'UPDATE qr_tokens SET expires_at = MIN(expires_at, ?) WHERE display_id = ?', ctx.now() - 1, display.id);
+    run(ctx.db, 'UPDATE display_devices SET branch_id = ? WHERE id = ?', user.branch_id, display.id);
+    display = one(ctx.db, 'SELECT * FROM display_devices WHERE id = ?', display.id)!;
+  }
+  return display;
+}
+
 function displayFromCookie(ctx: Ctx, req: Request): Row | undefined {
+  const auth = maybeAuth(req);
+  if (auth && auth.user.role === 'reception' && gateState(auth) === 'ok') return receptionDisplay(ctx, auth.user);
   const token = cookies(req)[cookieNames(ctx).display];
   if (!token) return undefined;
   return one(ctx.db, "SELECT * FROM display_devices WHERE token_hash = ? AND status = 'active'", sha256(token));

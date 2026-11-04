@@ -123,6 +123,8 @@ flags) · `exception` (no selfie, reason recorded) · `approved` / `rejected` (a
 | Departments, locations (branches), working hours (schedules), holidays | | ✓ | ✓ |
 | Create Admin / Super Admin accounts, edit roles, pair kiosk screens, settings, sessions/devices, retention, audit log, alert acknowledgement | | | ✓ |
 
+**Reception** accounts (created by Super Admins, tied to one branch) only show that branch's QR code: signing in opens the QR screen directly with no pairing code. They can't clock in, see anyone's data, use admin pages or the mobile app, and their sessions last 30 days so the front-desk screen stays on. Deactivating the account turns the screen off at once.
+
 Admins can create employee accounts (with a password confirmation, a one-time temporary password and an audit entry). They cannot create Admin or Super Admin accounts, see or manage Super Admins, cannot review or correct their own
 attendance, and no endpoint lets anyone raise their own role. Every rule is enforced on the
 server (`requireAuth`, `loadTargetUser`, self-checks), not just hidden in the UI.

@@ -6,7 +6,7 @@ import { safeEqual, sha256 } from './crypto.ts';
 import { one, run, type Row } from './db.ts';
 import { getSettings } from './settings.ts';
 
-export type Role = 'employee' | 'admin' | 'super_admin';
+export type Role = 'employee' | 'admin' | 'super_admin' | 'reception';
 export type Auth = { session: Row; user: Row; actor: Actor; via: 'cookie' | 'bearer' };
 
 export function cookieNames(ctx: Ctx) {
@@ -143,6 +143,8 @@ export function requireAuth(roles?: Role[], opts: { allowGate?: GateState[] } = 
 
 export const ADMIN_ROLES: Role[] = ['admin', 'super_admin'];
 export const SUPER_ROLES: Role[] = ['super_admin'];
+/** Everyone who clocks in and out. Reception accounts only display the workplace QR code. */
+export const ATTENDANCE_ROLES: Role[] = ['employee', 'admin', 'super_admin'];
 
 /** Sensitive actions need a password (and MFA) confirmation within the last 15 minutes. */
 export function requireRecentAuth(ctx: Ctx, minutes = 15): RequestHandler {

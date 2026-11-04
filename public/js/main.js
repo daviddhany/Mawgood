@@ -118,6 +118,8 @@ async function render() {
   }
   const gate = state.me.gate;
   if (gate !== 'ok') return mount(root, login.gateView(gate));
+  // Reception accounts only show their branch's QR code.
+  if (state.me.user.role === 'reception') return location.replace('/display');
   if (path === '/' || path === '/login') return navigate(isAdmin() ? '/admin' : '/app', true);
 
   let match = null;

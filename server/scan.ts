@@ -6,7 +6,7 @@ import { HttpError } from './context.ts';
 import { newId, randomToken, safeEqual, sha256 } from './crypto.ts';
 import { one, run, tx, type Row } from './db.ts';
 import { currentDevice } from './devices.ts';
-import { clientIp, getAuth, noStore, oneOf, requireAuth, str, type Auth } from './http.ts';
+import { ATTENDANCE_ROLES, clientIp, getAuth, noStore, oneOf, requireAuth, str, type Auth } from './http.ts';
 import { consumeQr, validateQr } from './qr.ts';
 import { MAX_SELFIE_BYTES, prepareSelfie, removeSelfieFile, writeSelfieFile } from './selfies.ts';
 import { getSettings, type Settings } from './settings.ts';
@@ -138,7 +138,7 @@ function resultPayload(ctx: Ctx, scan: Row, rec: { eventId: string; shiftId: str
 
 export function scanRoutes(ctx: Ctx): Router {
   const r = Router();
-  r.use('/scan', noStore, requireAuth());
+  r.use('/scan', noStore, requireAuth(ATTENDANCE_ROLES));
 
   r.post('/scan/start', (req, res) => {
     const auth = getAuth(req);

@@ -7,7 +7,7 @@ import { revokeUserSessions } from './auth.ts';
 import { all, one, run, tx, type Row } from './db.ts';
 import { getAuth, idParam, oneOf, reason, str, type Role } from './http.ts';
 
-export const ROLES = ['employee', 'admin', 'super_admin'] as const;
+export const ROLES = ['employee', 'admin', 'super_admin', 'reception'] as const;
 
 /**
  * Who may create which accounts. Admins onboard employees only; letting them create Admins would let
@@ -15,6 +15,7 @@ export const ROLES = ['employee', 'admin', 'super_admin'] as const;
  */
 export const CREATABLE_ROLES: Record<Role, readonly Role[]> = {
   employee: [],
+  reception: [],
   admin: ['employee'],
   super_admin: ROLES,
 };
@@ -32,9 +33,9 @@ export function refExists(ctx: Ctx, table: 'branches' | 'departments' | 'schedul
 }
 
 /** Next free number for a department prefix: highest existing PREFIX-NNNN + 1, zero-padded to 4. */
-export function nextEmployeeNumber(ctx: Ctx, departmentId: string | null): string {
+export function nextEmployeeNumber(ctx: Ctx, departmentId: string | null, prefixOverride?: string): string {
   const dept = departmentId ? one(ctx.db, 'SELECT code FROM departments WHERE id = ?', departmentId) : undefined;
-  const prefix = dept?.code || 'EMP';
+  const prefix = prefixOverride || dept?.code || 'EMP';
   let max = 0;
   for (const r of all(ctx.db, 'SELECT employee_number FROM users WHERE employee_number LIKE ?', `${prefix}-%`)) {
     const m = new RegExp(`^${prefix}-(\\d+)$`).exec(r.employee_number);
@@ -142,7 +143,8 @@ export function createUserHandler(ctx: Ctx) {
     // Empty employee number -> generated from the department code (OPS-0001), or EMP-0001 without one.
     const typed = str(req.body?.employeeNumber, 'employeeNumber', { max: 40, optional: true });
     if (typed && !/^[A-Za-z0-9_.-]+$/.test(typed)) throw new HttpError(400, 'invalid_input', 'Employee number may only contain letters, digits, - _ .', { field: 'employeeNumber' });
-    const employeeNumber = typed || nextEmployeeNumber(ctx, departmentId);
+    if (role === 'reception' && !branchId) throw new HttpError(400, 'reception_no_branch', 'Choose the branch whose QR code this reception screen shows.', { field: 'branchId' });
+    const employeeNumber = typed || nextEmployeeNumber(ctx, role === 'reception' ? null : departmentId, role === 'reception' ? 'RCP' : undefined);
     const scheduleId = refExists(ctx, 'schedules', req.body?.scheduleId);
     // Only Super Admins can authorise photo reviewers.
     const canReview = role === 'admin' && auth.user.role === 'super_admin' && req.body?.canReviewSelfies === true ? 1 : 0;

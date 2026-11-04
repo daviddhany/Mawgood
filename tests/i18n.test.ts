@@ -51,7 +51,7 @@ test('dynamic key families are complete', () => {
     exception: ['camera_denied', 'camera_unavailable', 'capture_failed', 'accessibility', 'other', 'standing_exemption'],
     alert: ['account_locked', 'repeated_failed_scans', 'new_device', 'shared_device', 'implausible_travel', 'outside_geofence', 'repeated_failed_mfa'],
     'adjust.kind': ['set_clock_in', 'set_clock_out', 'add_shift', 'void_shift'],
-    role: ['employee', 'admin', 'super_admin'],
+    role: ['employee', 'admin', 'super_admin', 'reception'],
   };
   const missing: string[] = [];
   for (const [prefix, values] of Object.entries(families)) for (const v of values) if (!(`${prefix}.${v}` in en)) missing.push(`${prefix}.${v}`);

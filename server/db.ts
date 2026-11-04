@@ -328,6 +328,42 @@ const MIGRATIONS: string[] = [
   ALTER TABLE departments ADD COLUMN code TEXT;
   CREATE UNIQUE INDEX idx_departments_code ON departments(code) WHERE code IS NOT NULL;
   `,
+  // 3: "reception" accounts that only show their branch's QR code. SQLite can't alter a CHECK
+  // constraint, so the users table is rebuilt (same columns, same order) and renamed back.
+  `
+  CREATE TABLE users_new (
+    id TEXT PRIMARY KEY,
+    employee_number TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    full_name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('employee', 'admin', 'super_admin', 'reception')),
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'deactivated')),
+    password_hash TEXT NOT NULL,
+    must_change_password INTEGER NOT NULL DEFAULT 0,
+    password_changed_at INTEGER,
+    branch_id TEXT REFERENCES branches(id),
+    department_id TEXT REFERENCES departments(id),
+    schedule_id TEXT REFERENCES schedules(id),
+    can_review_selfies INTEGER NOT NULL DEFAULT 0,
+    selfie_exempt INTEGER NOT NULL DEFAULT 0,
+    selfie_exempt_reason TEXT,
+    totp_secret_enc TEXT,
+    totp_enabled INTEGER NOT NULL DEFAULT 0,
+    totp_last_step INTEGER,
+    failed_login_count INTEGER NOT NULL DEFAULT 0,
+    locked_until INTEGER,
+    notice_ack_at INTEGER,
+    locale TEXT NOT NULL DEFAULT 'en',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  INSERT INTO users_new SELECT * FROM users;
+  DROP TABLE users;
+  ALTER TABLE users_new RENAME TO users;
+  -- A reception account gets its own display record, so issued codes stay traceable to it.
+  ALTER TABLE display_devices ADD COLUMN user_id TEXT REFERENCES users(id);
+  CREATE UNIQUE INDEX idx_display_user ON display_devices(user_id) WHERE user_id IS NOT NULL;
+  `,
 ];
 
 export function openDb(file: string): DB {
@@ -342,11 +378,20 @@ function migrate(db: DB): void {
   db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)');
   const row = db.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as Row;
   const current = Number(row?.v ?? 0);
-  for (let i = current; i < MIGRATIONS.length; i++) {
-    tx(db, () => {
-      db.exec(MIGRATIONS[i]);
-      db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(i + 1, Date.now());
-    });
+  if (current >= MIGRATIONS.length) return;
+  // Table rebuilds need foreign keys paused (the pragma has no effect inside a transaction).
+  db.exec('PRAGMA foreign_keys = OFF');
+  try {
+    for (let i = current; i < MIGRATIONS.length; i++) {
+      tx(db, () => {
+        db.exec(MIGRATIONS[i]);
+        const broken = db.prepare('PRAGMA foreign_key_check').all();
+        if (broken.length) throw new Error(`Migration ${i + 1} broke ${broken.length} foreign key reference(s)`);
+        db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(i + 1, Date.now());
+      });
+    }
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
   }
 }
 

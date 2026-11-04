@@ -1,6 +1,6 @@
 // Workplace QR display (kiosk). Shows only the rotating code, branch name and countdown.
 // The code itself is issued and validated by the server; this page just renders it.
-import { ApiError, get, post } from './api.js';
+import { ApiError, get, post, setCsrf } from './api.js';
 import { currentLocale, initLocale, setLocale, t } from './i18n.js';
 import { h, mount } from './ui.js';
 
@@ -9,6 +9,8 @@ let refreshTimer = null;
 let pollTimer = null;
 let tickTimer = null;
 let currentVersion = null;
+// Set when a reception account is signed in (it needs no pairing code and can sign out here).
+let reception = null;
 
 function pairView(message) {
   const code = h('input', { id: 'pair-code', autocomplete: 'off', autocapitalize: 'characters', maxlength: 12, required: true });
@@ -21,6 +23,8 @@ function pairView(message) {
     h('div', { class: 'field' }, h('label', { for: 'pair-code' }, t('display.pairingCode')), code),
     err,
     h('button', { class: 'btn btn-primary btn-block', type: 'submit' }, t('display.pair')),
+    h('p', { class: 'muted small' }, t('display.orReception')),
+    h('a', { class: 'btn btn-secondary btn-block', href: '/login' }, t('display.signInReception')),
   );
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -44,6 +48,9 @@ function frame() {
   const status = h('div', { class: 'display-status', role: 'status' });
   const clock = h('div', { class: 'display-clock' });
   const lang = h('button', { class: 'btn btn-ghost display-lang', onclick: () => { setLocale(currentLocale() === 'ar' ? 'en' : 'ar'); start(); } }, currentLocale() === 'ar' ? 'English' : 'العربية');
+  const signOut = reception
+    ? h('button', { class: 'btn btn-ghost display-lang', onclick: async () => { stop(); await post('/auth/logout').catch(() => {}); location.replace('/login'); } }, t('nav.signOut'))
+    : null;
   mount(
     root,
     h('header', { class: 'display-head' }, h('img', { class: 'display-logo', src: '/logo.svg', alt: '' }), org, branch),
@@ -52,7 +59,7 @@ function frame() {
     count,
     h('p', { class: 'display-help' }, t('display.instructions')),
     status,
-    h('footer', { class: 'display-foot' }, clock, lang),
+    h('footer', { class: 'display-foot' }, clock, lang, signOut),
   );
   return { qr, branch, org, count, bar, status, clock };
 }
@@ -100,6 +107,10 @@ async function start() {
         stop();
         return pairView();
       }
+      if (e instanceof ApiError && e.code === 'reception_no_branch') {
+        stop();
+        return mount(root, h('p', { class: 'display-status is-error' }, t('error.reception_no_branch')));
+      }
       if (els) {
         els.qr.replaceChildren();
         currentVersion = null;
@@ -125,5 +136,19 @@ async function start() {
   }, 3000);
 }
 
+async function boot() {
+  try {
+    const me = await get('/me');
+    if (me.user.role === 'reception' && me.gate === 'ok') {
+      reception = me.user;
+      setCsrf(me.csrfToken);
+      initLocale(me.user.locale);
+    }
+  } catch {
+    /* not signed in: a paired screen or the pairing form */
+  }
+  start();
+}
+
 initLocale();
-start();
+boot();

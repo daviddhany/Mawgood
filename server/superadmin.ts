@@ -168,7 +168,7 @@ export function superRoutes(ctx: Ctx): Router {
         segments: all(ctx.db, 'SELECT weekday, start_time, end_time FROM schedule_segments WHERE schedule_id = ? ORDER BY weekday, start_time', s.id),
       })),
       holidays: all(ctx.db, 'SELECT h.*, b.name AS branch_name FROM holidays h LEFT JOIN branches b ON b.id = h.branch_id ORDER BY date DESC LIMIT 200'),
-      displays: !isSuper ? [] : all(ctx.db, "SELECT d.id, d.name, d.status, d.branch_id, d.created_at, d.last_seen_at, d.pairing_expires_at, b.name AS branch_name FROM display_devices d JOIN branches b ON b.id = d.branch_id WHERE d.status != 'revoked' ORDER BY d.created_at DESC"),
+      displays: !isSuper ? [] : all(ctx.db, "SELECT d.id, d.name, d.status, d.branch_id, d.created_at, d.last_seen_at, d.pairing_expires_at, b.name AS branch_name FROM display_devices d JOIN branches b ON b.id = d.branch_id WHERE d.status != 'revoked' AND d.user_id IS NULL ORDER BY d.created_at DESC"),
     });
   });
 

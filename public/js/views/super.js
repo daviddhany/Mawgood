@@ -24,7 +24,7 @@ export const superProfileTools = {
       { name: 'fullName', label: t('people.name'), required: true },
       { name: 'email', label: t('people.email'), type: 'email', required: true },
       { name: 'employeeNumber', label: t('people.number'), hint: t('people.numberAutoHint') },
-      isSuper ? { name: 'role', label: t('people.role'), type: 'select', options: ['employee', 'admin', 'super_admin'].map((r) => ({ value: r, label: t(`role.${r}`) })) } : null,
+      isSuper ? { name: 'role', label: t('people.role'), type: 'select', options: ['employee', 'admin', 'super_admin', 'reception'].map((r) => ({ value: r, label: t(`role.${r}`) })), hint: t('users.receptionHint') } : null,
       { name: 'branchId', label: t('people.branch'), type: 'select', options: opts(lookups.branches, '—') },
       { name: 'departmentId', label: t('people.department'), type: 'select', options: opts(lookups.departments, '—') },
       { name: 'scheduleId', label: t('people.schedule'), type: 'select', options: opts(lookups.schedules, t('people.flexible')) },

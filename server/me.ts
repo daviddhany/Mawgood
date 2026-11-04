@@ -5,7 +5,7 @@ import type { Ctx } from './context.ts';
 import { HttpError } from './context.ts';
 import { newId } from './crypto.ts';
 import { all, one, run, type Row } from './db.ts';
-import { getAuth, oneOf, requireAuth, str } from './http.ts';
+import { ATTENDANCE_ROLES, getAuth, oneOf, requireAuth, str } from './http.ts';
 import { dailyRecords, summarize } from './reports.ts';
 import { getSettings, needsReviewSql } from './settings.ts';
 import { addDays, isDate, localDate, zonedToMs } from './time.ts';
@@ -78,7 +78,7 @@ export function exceptionsFor(ctx: Ctx, where: string, ...params: any[]) {
 
 export function meRoutes(ctx: Ctx): Router {
   const r = Router();
-  r.use('/me/', requireAuth());
+  r.use('/me/', requireAuth(ATTENDANCE_ROLES));
 
   r.get('/me/status', (req, res) => {
     const { user } = getAuth(req);

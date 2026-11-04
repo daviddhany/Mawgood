@@ -66,6 +66,9 @@ export function createSession(ctx: Ctx, req: Request, res: Response, user: Row, 
   const id = newId();
   const needsMfa = settings.require_mfa_for_admins && ADMIN_ROLES.includes(user.role);
   const mfaState = user.totp_enabled ? 'pending' : needsMfa ? 'enroll' : 'ok';
+  // A reception screen runs all day at the front desk; it stays signed in for 30 days (it still
+  // signs out on deactivation, password reset or "sign out everywhere").
+  const sessionHours = user.role === 'reception' ? 30 * 24 : settings.session_absolute_hours;
   run(
     ctx.db,
     `INSERT INTO sessions (id, token_hash, user_id, csrf_token, mfa_state, device_id, ip, user_agent, created_at, last_seen_at, auth_at, expires_at)
@@ -81,9 +84,9 @@ export function createSession(ctx: Ctx, req: Request, res: Response, user: Row, 
     now,
     now,
     now,
-    now + settings.session_absolute_hours * 3600_000,
+    now + sessionHours * 3600_000,
   );
-  if (!isMobileClient(req)) setCookie(ctx, res, cookieNames(ctx).session, token, settings.session_absolute_hours * 3600);
+  if (!isMobileClient(req)) setCookie(ctx, res, cookieNames(ctx).session, token, sessionHours * 3600);
   return { session: one(ctx.db, 'SELECT * FROM sessions WHERE id = ?', id)!, token };
 }
 
@@ -164,6 +167,9 @@ export function authRoutes(ctx: Ctx): Router {
     if (user.status !== 'active') {
       audit(ctx, { id: user.id, role: user.role, ip: clientIp(req) }, 'auth.login_blocked_inactive', { type: 'user', id: user.id });
       throw new HttpError(403, 'account_inactive', 'This account is deactivated. Contact an Admin.');
+    }
+    if (user.role === 'reception' && isMobileClient(req)) {
+      throw new HttpError(403, 'reception_web_only', 'Reception accounts open the QR screen in a web browser, not in the app.');
     }
     run(ctx.db, 'UPDATE users SET failed_login_count = 0, locked_until = NULL WHERE id = ?', user.id);
 
