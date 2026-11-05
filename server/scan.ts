@@ -14,14 +14,14 @@ import { haversineMeters } from './time.ts';
 
 export const EXCEPTION_CATEGORIES = ['camera_denied', 'camera_unavailable', 'capture_failed', 'accessibility', 'other', 'standing_exemption'] as const;
 
-function recordScanFailure(ctx: Ctx, auth: Auth, reason: string, settings: Settings) {
+async function recordScanFailure(ctx: Ctx, auth: Auth, reason: string, settings: Settings) {
   const now = ctx.now();
-  run(ctx.db, 'INSERT INTO scan_failures (id, user_id, reason, created_at) VALUES (?, ?, ?, ?)', newId(), auth.user.id, reason, now);
-  const recent = one(ctx.db, 'SELECT COUNT(*) AS n FROM scan_failures WHERE user_id = ? AND created_at > ?', auth.user.id, now - 10 * 60_000);
+  await run(ctx.db, 'INSERT INTO scan_failures (id, user_id, reason, created_at) VALUES (?, ?, ?, ?)', newId(), auth.user.id, reason, now);
+  const recent = await one(ctx.db, 'SELECT COUNT(*) AS n FROM scan_failures WHERE user_id = ? AND created_at > ?', auth.user.id, now - 10 * 60_000);
   if (Number(recent?.n) >= settings.failed_scan_alert_threshold) {
-    raiseAlert(ctx, 'repeated_failed_scans', 'medium', auth.user.id, { count: Number(recent!.n), windowMinutes: 10 });
+    await raiseAlert(ctx, 'repeated_failed_scans', 'medium', auth.user.id, { count: Number(recent!.n), windowMinutes: 10 });
     // Suspicious activity: require the employee to re-enter their password before scanning again.
-    run(ctx.db, 'UPDATE sessions SET reauth_required = 1 WHERE id = ?', auth.session.id);
+    await run(ctx.db, 'UPDATE sessions SET reauth_required = 1 WHERE id = ?', auth.session.id);
   }
 }
 
@@ -49,9 +49,9 @@ function evaluateLocation(branch: Row, loc: LocationInput, settings: Settings) {
   return { status: mocked.length ? 'mocked' : 'inside', distance, accuracy: acc, flags: mocked };
 }
 
-function implausibleTravel(ctx: Ctx, userId: string, branch: Row, settings: Settings): boolean {
+async function implausibleTravel(ctx: Ctx, userId: string, branch: Row, settings: Settings): Promise<boolean> {
   if (branch.latitude === null) return false;
-  const last = one(
+  const last = await one(
     ctx.db,
     `SELECT e.server_time, b.latitude, b.longitude, b.id AS branch_id FROM attendance_events e JOIN branches b ON b.id = e.branch_id
      WHERE e.user_id = ? ORDER BY e.server_time DESC LIMIT 1`,
@@ -64,25 +64,25 @@ function implausibleTravel(ctx: Ctx, userId: string, branch: Row, settings: Sett
 }
 
 /** Loads a scan session and checks it is bound to this signed-in employee, auth session, device and nonce. */
-function bindScanSession(ctx: Ctx, req: Request): { auth: Auth; scan: Row } {
+async function bindScanSession(ctx: Ctx, req: Request): Promise<{ auth: Auth; scan: Row }> {
   const auth = getAuth(req);
   const id = String(req.params.id ?? '');
-  const scan = /^[0-9a-f-]{36}$/.test(id) ? one(ctx.db, 'SELECT * FROM scan_sessions WHERE id = ?', id) : undefined;
+  const scan = /^[0-9a-f-]{36}$/.test(id) ? await one(ctx.db, 'SELECT * FROM scan_sessions WHERE id = ?', id) : undefined;
   // Same response whether the session does not exist or belongs to someone else.
   if (!scan || scan.user_id !== auth.user.id) throw new HttpError(404, 'scan_session_not_found', 'This scan is no longer active. Please scan again.');
   const nonce = req.headers['x-scan-nonce'];
-  const device = currentDevice(ctx, req, auth.user.id);
+  const device = await currentDevice(ctx, req, auth.user.id);
   const mismatch =
     typeof nonce !== 'string' ||
     !safeEqual(sha256(nonce), scan.nonce_hash) ||
     scan.auth_session_id !== auth.session.id ||
     (scan.device_id ?? null) !== (device?.id ?? null);
   if (mismatch) {
-    audit(ctx, auth.actor, 'scan.session_mismatch', { type: 'scan_session', id: scan.id });
+    await audit(ctx, auth.actor, 'scan.session_mismatch', { type: 'scan_session', id: scan.id });
     throw new HttpError(403, 'scan_session_mismatch', 'This scan does not match your current session. Please scan again.');
   }
   if (scan.status === 'awaiting_selfie' && ctx.now() > scan.expires_at) {
-    run(ctx.db, "UPDATE scan_sessions SET status = 'expired' WHERE id = ? AND status = 'awaiting_selfie'", scan.id);
+    await run(ctx.db, "UPDATE scan_sessions SET status = 'expired' WHERE id = ? AND status = 'awaiting_selfie'", scan.id);
     throw new HttpError(410, 'scan_session_expired', 'This scan took too long and expired. Please scan the code again.');
   }
   if (scan.status !== 'awaiting_selfie') throw new HttpError(409, 'scan_already_submitted', 'This scan was already submitted.');
@@ -90,40 +90,40 @@ function bindScanSession(ctx: Ctx, req: Request): { auth: Auth; scan: Row } {
 }
 
 /** Atomically moves the scan session to "processing" so only one concurrent submission can win. */
-function claim(ctx: Ctx, scanId: string): void {
-  const r = run(ctx.db, "UPDATE scan_sessions SET status = 'processing' WHERE id = ? AND status = 'awaiting_selfie' AND expires_at >= ?", scanId, ctx.now());
+async function claim(ctx: Ctx, scanId: string): Promise<void> {
+  const r = await run(ctx.db, "UPDATE scan_sessions SET status = 'processing' WHERE id = ? AND status = 'awaiting_selfie' AND expires_at >= ?", scanId, ctx.now());
   if (Number(r.changes) !== 1) throw new HttpError(409, 'scan_already_submitted', 'This scan was already submitted.');
 }
 
-function release(ctx: Ctx, scanId: string): void {
-  run(ctx.db, "UPDATE scan_sessions SET status = 'awaiting_selfie' WHERE id = ? AND status = 'processing'", scanId);
+async function release(ctx: Ctx, scanId: string): Promise<void> {
+  await run(ctx.db, "UPDATE scan_sessions SET status = 'awaiting_selfie' WHERE id = ? AND status = 'processing'", scanId);
 }
 
-function reject(ctx: Ctx, scanId: string, reason: string): void {
-  run(ctx.db, "UPDATE scan_sessions SET status = 'rejected', failure_reason = ?, completed_at = ? WHERE id = ?", reason, ctx.now(), scanId);
+async function reject(ctx: Ctx, scanId: string, reason: string): Promise<void> {
+  await run(ctx.db, "UPDATE scan_sessions SET status = 'rejected', failure_reason = ?, completed_at = ? WHERE id = ?", reason, ctx.now(), scanId);
 }
 
 /** Re-checks the attendance state at submission time (another scan may have completed meanwhile). */
-function recheck(ctx: Ctx, user: Row, scan: Row, settings: Settings): NextEvent {
-  const branch = one(ctx.db, 'SELECT timezone FROM branches WHERE id = ?', scan.branch_id)!;
+async function recheck(ctx: Ctx, user: Row, scan: Row, settings: Settings): Promise<NextEvent> {
+  const branch = (await one(ctx.db, 'SELECT timezone FROM branches WHERE id = ?', scan.branch_id))!;
   let next: NextEvent;
   try {
-    next = resolveNextEvent(ctx, user, scan.branch_id, branch.timezone, settings);
+    next = await resolveNextEvent(ctx, user, scan.branch_id, branch.timezone, settings);
   } catch (e) {
-    reject(ctx, scan.id, e instanceof HttpError ? e.code : 'error');
+    await reject(ctx, scan.id, e instanceof HttpError ? e.code : 'error');
     throw e;
   }
   if (next.type !== scan.event_type) {
-    reject(ctx, scan.id, 'state_changed');
+    await reject(ctx, scan.id, 'state_changed');
     throw new HttpError(409, 'state_changed', 'Your attendance changed during this scan. Please scan again.');
   }
   return next;
 }
 
-function resultPayload(ctx: Ctx, scan: Row, rec: { eventId: string; shiftId: string; serverTime: number }, verification: string, flags: string[], settings: Settings) {
-  const shift = one(ctx.db, 'SELECT late_minutes, early_leave_minutes FROM shifts WHERE id = ?', rec.shiftId);
+async function resultPayload(ctx: Ctx, scan: Row, rec: { eventId: string; shiftId: string; serverTime: number }, verification: string, flags: string[], settings: Settings) {
+  const shift = await one(ctx.db, 'SELECT late_minutes, early_leave_minutes FROM shifts WHERE id = ?', rec.shiftId);
   const waits = verification === 'pending_review' || (verification === 'exception' && settings.scan_review_policy === 'manual');
-  const branch = one(ctx.db, 'SELECT name FROM branches WHERE id = ?', scan.branch_id);
+  const branch = await one(ctx.db, 'SELECT name FROM branches WHERE id = ?', scan.branch_id);
   return {
     result: waits ? 'pending_review' : 'recorded',
     eventType: scan.event_type,
@@ -140,47 +140,47 @@ export function scanRoutes(ctx: Ctx): Router {
   const r = Router();
   r.use('/scan', noStore, requireAuth(ATTENDANCE_ROLES));
 
-  r.post('/scan/start', (req, res) => {
+  r.post('/scan/start', async (req, res) => {
     const auth = getAuth(req);
-    ctx.limiter.enforce(`scan-user:${auth.user.id}`, 20, 60_000);
-    ctx.limiter.enforce(`scan-ip:${clientIp(req)}`, 120, 60_000);
-    const settings = getSettings(ctx);
+    await ctx.limiter.enforce(`scan-user:${auth.user.id}`, 20, 60_000);
+    await ctx.limiter.enforce(`scan-ip:${clientIp(req)}`, 120, 60_000);
+    const settings = await getSettings(ctx);
     if (auth.session.reauth_required) throw new HttpError(401, 'reauth_required', 'For your security, please confirm your password before scanning.');
     if (!auth.user.notice_ack_at) throw new HttpError(403, 'notice_required', 'Please read the photo notice first.');
 
     let qr: Row;
     try {
-      qr = validateQr(ctx, req.body?.qr);
+      qr = await validateQr(ctx, req.body?.qr);
     } catch (e) {
-      if (e instanceof HttpError) recordScanFailure(ctx, auth, e.code, settings);
+      if (e instanceof HttpError) await recordScanFailure(ctx, auth, e.code, settings);
       throw e;
     }
-    const branch = one(ctx.db, 'SELECT * FROM branches WHERE id = ?', qr.branch_id)!;
+    const branch = (await one(ctx.db, 'SELECT * FROM branches WHERE id = ?', qr.branch_id))!;
     const flags: string[] = [];
-    const device = currentDevice(ctx, req, auth.user.id);
+    const device = await currentDevice(ctx, req, auth.user.id);
     if (settings.device_policy === 'flag' && (!device || device.status !== 'trusted')) flags.push('untrusted_device');
     if (auth.user.branch_id && auth.user.branch_id !== branch.id) flags.push('other_branch');
     const loc = evaluateLocation(branch, req.body?.location, settings);
     flags.push(...loc.flags);
-    if (loc.status === 'outside') raiseAlert(ctx, 'outside_geofence', 'low', auth.user.id, { distanceM: loc.distance }, branch.id);
-    if (implausibleTravel(ctx, auth.user.id, branch, settings)) {
+    if (loc.status === 'outside') await raiseAlert(ctx, 'outside_geofence', 'low', auth.user.id, { distanceM: loc.distance }, branch.id);
+    if (await implausibleTravel(ctx, auth.user.id, branch, settings)) {
       flags.push('implausible_travel');
-      raiseAlert(ctx, 'implausible_travel', 'high', auth.user.id, { toBranch: branch.code }, branch.id);
+      await raiseAlert(ctx, 'implausible_travel', 'high', auth.user.id, { toBranch: branch.code }, branch.id);
     }
-    const recentFailures = one(ctx.db, 'SELECT COUNT(*) AS n FROM scan_failures WHERE user_id = ? AND created_at > ?', auth.user.id, ctx.now() - 10 * 60_000);
+    const recentFailures = await one(ctx.db, 'SELECT COUNT(*) AS n FROM scan_failures WHERE user_id = ? AND created_at > ?', auth.user.id, ctx.now() - 10 * 60_000);
     if (Number(recentFailures?.n) >= 3) flags.push('recent_failed_scans');
 
-    const next = resolveNextEvent(ctx, auth.user, branch.id, branch.timezone, settings);
+    const next = await resolveNextEvent(ctx, auth.user, branch.id, branch.timezone, settings);
     if (next.outsideSchedule && settings.outside_schedule_policy === 'flag') flags.push('outside_schedule');
 
     const nonce = randomToken(32);
     const id = newId();
     const now = ctx.now();
-    tx(ctx.db, () => {
-      const reused = one(ctx.db, 'SELECT 1 FROM scan_sessions WHERE qr_token_id = ? AND user_id = ?', qr.id, auth.user.id);
+    await tx(ctx.db, async () => {
+      const reused = await one(ctx.db, 'SELECT 1 FROM scan_sessions WHERE qr_token_id = ? AND user_id = ?', qr.id, auth.user.id);
       if (reused) throw new HttpError(409, 'qr_reused', 'You already used this code. Wait for the next code on the screen.');
-      if (qr.single_use && !consumeQr(ctx, qr.id)) throw new HttpError(400, 'qr_used', 'This code was already used. Scan the new code on the screen.');
-      run(
+      if (qr.single_use && !await consumeQr(ctx, qr.id)) throw new HttpError(400, 'qr_used', 'This code was already used. Scan the new code on the screen.');
+      await run(
         ctx.db,
         `INSERT INTO scan_sessions (id, user_id, auth_session_id, device_id, qr_token_id, branch_id, event_type, nonce_hash, status,
           risk_flags, location_status, distance_m, location_accuracy_m, created_at, expires_at)
@@ -201,7 +201,7 @@ export function scanRoutes(ctx: Ctx): Router {
         now + settings.scan_session_ttl_seconds * 1000,
       );
     });
-    audit(ctx, auth.actor, 'scan.started', { type: 'scan_session', id }, { eventType: next.type, branchId: branch.id, flags });
+    await audit(ctx, auth.actor, 'scan.started', { type: 'scan_session', id }, { eventType: next.type, branchId: branch.id, flags });
     res.json({
       scanSessionId: id,
       nonce,
@@ -217,28 +217,28 @@ export function scanRoutes(ctx: Ctx): Router {
   r.post(
     '/scan/:id/selfie',
     express.raw({ type: ['image/jpeg'], limit: MAX_SELFIE_BYTES }),
-    (req, res) => {
-      const { auth, scan } = bindScanSession(ctx, req);
-      ctx.limiter.enforce(`selfie:${auth.user.id}`, 10, 60_000);
+    async (req, res) => {
+      const { auth, scan } = await bindScanSession(ctx, req);
+      await ctx.limiter.enforce(`selfie:${auth.user.id}`, 10, 60_000);
       if (!Buffer.isBuffer(req.body) || req.body.length === 0) throw new HttpError(400, 'selfie_missing', 'No photo was received. Please take it again.');
-      claim(ctx, scan.id);
+      await claim(ctx, scan.id);
       let prepared;
       try {
         prepared = prepareSelfie(req.body);
       } catch (e) {
-        release(ctx, scan.id); // a bad capture can be retried within the same scan session
-        audit(ctx, auth.actor, 'scan.selfie_invalid', { type: 'scan_session', id: scan.id });
+        await release(ctx, scan.id); // a bad capture can be retried within the same scan session
+        await audit(ctx, auth.actor, 'scan.selfie_invalid', { type: 'scan_session', id: scan.id });
         throw e;
       }
-      const settings = getSettings(ctx);
-      const next = recheck(ctx, auth.user, scan, settings);
+      const settings = await getSettings(ctx);
+      const next = await recheck(ctx, auth.user, scan, settings);
       const flags: string[] = JSON.parse(scan.risk_flags);
       const verification = flags.length && settings.scan_review_policy === 'manual' ? 'pending_review' : 'captured';
       let rec;
       try {
-        writeSelfieFile(ctx, prepared.id, prepared.storageKey, prepared.stripped);
-        rec = tx(ctx.db, () => {
-          run(
+        await writeSelfieFile(ctx, prepared.id, prepared.storageKey, prepared.stripped);
+        rec = await tx(ctx.db, async () => {
+          await run(
             ctx.db,
             'INSERT INTO selfies (id, user_id, scan_session_id, storage_key, sha256, byte_size, width, height, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
             prepared.id,
@@ -251,32 +251,32 @@ export function scanRoutes(ctx: Ctx): Router {
             prepared.height,
             ctx.now(),
           );
-          const out = recordEvent(ctx, {
+          const out = await recordEvent(ctx, {
             user: auth.user,
             branchId: scan.branch_id,
-            tz: one(ctx.db, 'SELECT timezone FROM branches WHERE id = ?', scan.branch_id)!.timezone,
+            tz: (await one(ctx.db, 'SELECT timezone FROM branches WHERE id = ?', scan.branch_id))!.timezone,
             scanSessionId: scan.id,
             next,
             verificationStatus: verification,
             riskFlags: flags,
             selfieId: prepared.id,
           });
-          run(ctx.db, "UPDATE scan_sessions SET status = 'completed', completed_at = ? WHERE id = ?", ctx.now(), scan.id);
+          await run(ctx.db, "UPDATE scan_sessions SET status = 'completed', completed_at = ? WHERE id = ?", ctx.now(), scan.id);
           return out;
         });
       } catch (e) {
-        removeSelfieFile(ctx, prepared.storageKey);
-        reject(ctx, scan.id, e instanceof HttpError ? e.code : 'error');
+        await removeSelfieFile(ctx, prepared.storageKey);
+        await reject(ctx, scan.id, e instanceof HttpError ? e.code : 'error');
         throw e;
       }
-      audit(ctx, auth.actor, `attendance.${scan.event_type}`, { type: 'event', id: rec.eventId }, { verification, flags });
-      res.json(resultPayload(ctx, scan, rec, verification, flags, settings));
+      await audit(ctx, auth.actor, `attendance.${scan.event_type}`, { type: 'event', id: rec.eventId }, { verification, flags });
+      res.json(await resultPayload(ctx, scan, rec, verification, flags, settings));
     },
   );
 
-  r.post('/scan/:id/exception', (req, res) => {
-    const { auth, scan } = bindScanSession(ctx, req);
-    const settings = getSettings(ctx);
+  r.post('/scan/:id/exception', async (req, res) => {
+    const { auth, scan } = await bindScanSession(ctx, req);
+    const settings = await getSettings(ctx);
     const category = oneOf(req.body?.category, 'category', EXCEPTION_CATEGORIES);
     if (category === 'standing_exemption' ? !auth.user.selfie_exempt : !settings.allow_selfie_exceptions) {
       throw new HttpError(403, 'exception_not_allowed', 'Photo exceptions are not enabled. Ask an Admin for help.');
@@ -285,16 +285,16 @@ export function scanRoutes(ctx: Ctx): Router {
       category === 'standing_exemption'
         ? `Standing exemption: ${auth.user.selfie_exempt_reason ?? ''}`.slice(0, 500)
         : str(req.body?.note, 'note', { min: 5, max: 500 });
-    claim(ctx, scan.id);
-    const next = recheck(ctx, auth.user, scan, settings);
+    await claim(ctx, scan.id);
+    const next = await recheck(ctx, auth.user, scan, settings);
     const flags: string[] = JSON.parse(scan.risk_flags);
     let rec;
     try {
-      rec = tx(ctx.db, () => {
-        const out = recordEvent(ctx, {
+      rec = await tx(ctx.db, async () => {
+        const out = await recordEvent(ctx, {
           user: auth.user,
           branchId: scan.branch_id,
-          tz: one(ctx.db, 'SELECT timezone FROM branches WHERE id = ?', scan.branch_id)!.timezone,
+          tz: (await one(ctx.db, 'SELECT timezone FROM branches WHERE id = ?', scan.branch_id))!.timezone,
           scanSessionId: scan.id,
           next,
           verificationStatus: 'exception',
@@ -303,20 +303,20 @@ export function scanRoutes(ctx: Ctx): Router {
           exceptionCategory: category,
           exceptionNote: note,
         });
-        run(ctx.db, "UPDATE scan_sessions SET status = 'completed', completed_at = ? WHERE id = ?", ctx.now(), scan.id);
+        await run(ctx.db, "UPDATE scan_sessions SET status = 'completed', completed_at = ? WHERE id = ?", ctx.now(), scan.id);
         return out;
       });
     } catch (e) {
-      reject(ctx, scan.id, e instanceof HttpError ? e.code : 'error');
+      await reject(ctx, scan.id, e instanceof HttpError ? e.code : 'error');
       throw e;
     }
-    audit(ctx, auth.actor, 'attendance.selfie_exception', { type: 'event', id: rec.eventId }, { category, eventType: scan.event_type });
-    res.json(resultPayload(ctx, scan, rec, 'exception', flags, settings));
+    await audit(ctx, auth.actor, 'attendance.selfie_exception', { type: 'event', id: rec.eventId }, { category, eventType: scan.event_type });
+    res.json(await resultPayload(ctx, scan, rec, 'exception', flags, settings));
   });
 
-  r.post('/scan/:id/cancel', (req, res) => {
-    const { scan } = bindScanSession(ctx, req);
-    run(ctx.db, "UPDATE scan_sessions SET status = 'rejected', failure_reason = 'cancelled', completed_at = ? WHERE id = ? AND status = 'awaiting_selfie'", ctx.now(), scan.id);
+  r.post('/scan/:id/cancel', async (req, res) => {
+    const { scan } = await bindScanSession(ctx, req);
+    await run(ctx.db, "UPDATE scan_sessions SET status = 'rejected', failure_reason = 'cancelled', completed_at = ? WHERE id = ? AND status = 'awaiting_selfie'", ctx.now(), scan.id);
     res.json({ ok: true });
   });
 

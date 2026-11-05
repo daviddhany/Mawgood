@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
-import { all, one } from '../server/db.ts';
+import { all, one, run } from '../server/db.ts';
 import { zonedToMs } from '../server/time.ts';
 import { clock, fakeJpeg, loggedIn, setup, startScan, TZ, type Client, type Harness } from './helpers.ts';
 
@@ -16,7 +16,7 @@ before(async () => {
   reviewer = await loggedIn(h, h.users.reviewer);
 });
 after(() => h.close());
-beforeEach(() => h.ctx.limiter.clear());
+beforeEach(async () => await h.ctx.limiter.clear());
 
 describe('corrections', () => {
   test('fixing a missed clock-out requires a reason and keeps the original value', async () => {
@@ -24,7 +24,7 @@ describe('corrections', () => {
     await clock(h, emp);
     h.setTime('2026-11-03', '08:00'); // missed clock-out gets closed by the next status check
     await emp.get('/api/me/status');
-    const shift = one(h.ctx.db, 'SELECT * FROM shifts WHERE user_id = ?', h.users.emp.id)!;
+    const shift = (await one(h.ctx.db, 'SELECT * FROM shifts WHERE user_id = ?', h.users.emp.id))!;
     assert.equal(shift.status, 'missed_clock_out');
 
     const value = zonedToMs('2026-11-02', '17:00', TZ);
@@ -38,7 +38,7 @@ describe('corrections', () => {
 
     const ok = await admin.post('/api/admin/adjustments', { kind: 'set_clock_out', shiftId: shift.id, value, reason: 'Employee forgot to scan out, confirmed by manager' });
     assert.equal(ok.status, 201);
-    const after = one(h.ctx.db, 'SELECT * FROM shifts WHERE id = ?', shift.id)!;
+    const after = (await one(h.ctx.db, 'SELECT * FROM shifts WHERE id = ?', shift.id))!;
     assert.equal(after.status, 'closed');
     assert.equal(after.effective_out_at, value);
     assert.equal(after.clock_out_at, null, 'original (missing) value is preserved');
@@ -51,7 +51,7 @@ describe('corrections', () => {
     assert.equal(a.createdBy, h.users.admin.id);
     assert.equal(a.createdByName, 'User A001');
     assert.ok(a.createdAt);
-    assert.ok(one(h.ctx.db, "SELECT 1 FROM audit_log WHERE action = 'attendance.adjusted' AND actor_id = ? AND target_id = ?", h.users.admin.id, shift.id));
+    assert.ok(await one(h.ctx.db, "SELECT 1 FROM audit_log WHERE action = 'attendance.adjusted' AND actor_id = ? AND target_id = ?", h.users.admin.id, shift.id));
 
     const att = await emp.get('/api/me/attendance?from=2026-11-02&to=2026-11-02');
     assert.equal(att.body.days[0].workedMinutes, 8 * 60);
@@ -59,17 +59,17 @@ describe('corrections', () => {
   });
 
   test('changing a clock-in records original and adjusted values; events stay immutable', async () => {
-    const shift = one(h.ctx.db, 'SELECT * FROM shifts WHERE user_id = ?', h.users.emp.id)!;
+    const shift = (await one(h.ctx.db, 'SELECT * FROM shifts WHERE user_id = ?', h.users.emp.id))!;
     const value = zonedToMs('2026-11-02', '08:45', TZ);
     const r = await admin.post('/api/admin/adjustments', { kind: 'set_clock_in', shiftId: shift.id, value, reason: 'Scanner queue, CCTV confirmed arrival' });
     assert.equal(r.status, 201);
-    const adj = one(h.ctx.db, "SELECT * FROM adjustments WHERE shift_id = ? AND kind = 'set_clock_in'", shift.id)!;
+    const adj = (await one(h.ctx.db, "SELECT * FROM adjustments WHERE shift_id = ? AND kind = 'set_clock_in'", shift.id))!;
     assert.equal(adj.original_value, shift.effective_in_at);
     assert.equal(adj.adjusted_value, value);
-    const ev = one(h.ctx.db, 'SELECT server_time FROM attendance_events WHERE id = ?', shift.clock_in_event_id)!;
+    const ev = (await one(h.ctx.db, 'SELECT server_time FROM attendance_events WHERE id = ?', shift.clock_in_event_id))!;
     assert.equal(ev.server_time, shift.clock_in_at, 'the original event time never changes');
-    assert.throws(() => h.ctx.db.prepare('UPDATE attendance_events SET server_time = 1 WHERE id = ?').run(shift.clock_in_event_id), /immutable/);
-    assert.throws(() => h.ctx.db.prepare('DELETE FROM adjustments').run(), /append-only/);
+    await assert.rejects(run(h.ctx.db, 'UPDATE attendance_events SET server_time = 1 WHERE id = ?', shift.clock_in_event_id), /immutable/);
+    await assert.rejects(run(h.ctx.db, 'DELETE FROM adjustments'), /append-only/);
   });
 
   test('admins can add a forgotten shift, but never correct their own attendance', async () => {
@@ -99,9 +99,9 @@ describe('reviews and exceptions', () => {
   let eventId: string;
   before(async () => {
     h.setTime('2026-11-04', '09:00');
-    const s = await startScan(emp, h.qr());
+    const s = await startScan(emp, await h.qr());
     const r = await emp.post(`/api/scan/${s.body.scanSessionId}/exception`, { category: 'camera_unavailable', note: 'Front camera broken' }, { headers: { 'x-scan-nonce': s.body.nonce } });
-    eventId = one(h.ctx.db, 'SELECT id FROM attendance_events WHERE scan_session_id = ?', s.body.scanSessionId)!.id;
+    eventId = (await one(h.ctx.db, 'SELECT id FROM attendance_events WHERE scan_session_id = ?', s.body.scanSessionId))!.id;
     assert.equal(r.status, 200);
   });
 
@@ -111,7 +111,7 @@ describe('reviews and exceptions', () => {
     assert.equal(r.body.error.code, 'reason_required');
     const ok = await admin.post(`/api/admin/events/${eventId}/review`, { decision: 'approved', reason: 'Phone camera repair receipt shown' });
     assert.equal(ok.status, 200);
-    assert.equal(one(h.ctx.db, 'SELECT verification_status FROM attendance_events WHERE id = ?', eventId)!.verification_status, 'approved');
+    assert.equal((await one(h.ctx.db, 'SELECT verification_status FROM attendance_events WHERE id = ?', eventId))!.verification_status, 'approved');
   });
 
   test('rejecting requires a reason and removes the time from hours; history is kept', async () => {
@@ -119,9 +119,9 @@ describe('reviews and exceptions', () => {
     assert.equal(r.body.error.code, 'reason_required');
     const ok = await reviewer.post(`/api/admin/events/${eventId}/review`, { decision: 'rejected', reason: 'Employee was on leave that day' });
     assert.equal(ok.status, 200);
-    const reviews = all(h.ctx.db, 'SELECT * FROM reviews WHERE event_id = ? ORDER BY created_at', eventId);
+    const reviews = await all(h.ctx.db, 'SELECT * FROM reviews WHERE event_id = ? ORDER BY created_at', eventId);
     assert.deepEqual(reviews.map((x) => [x.decision, x.previous_status]), [['approved', 'exception'], ['rejected', 'approved']]);
-    const shift = one(h.ctx.db, 'SELECT s.* FROM shifts s JOIN attendance_events e ON e.shift_id = s.id WHERE e.id = ?', eventId)!;
+    const shift = (await one(h.ctx.db, 'SELECT s.* FROM shifts s JOIN attendance_events e ON e.shift_id = s.id WHERE e.id = ?', eventId))!;
     assert.equal(shift.effective_in_at, null);
     assert.equal(shift.status, 'closed');
     const ev = await emp.get('/api/me/events?from=2026-11-04&to=2026-11-04');
@@ -132,9 +132,9 @@ describe('reviews and exceptions', () => {
   test('a reviewer cannot review their own scan', async () => {
     const own = await loggedIn(h, h.users.reviewer);
     h.setTime('2026-11-05', '09:00');
-    const s = await startScan(own, h.qr());
+    const s = await startScan(own, await h.qr());
     await own.req('POST', `/api/scan/${s.body.scanSessionId}/selfie`, undefined, { raw: fakeJpeg(), headers: { 'x-scan-nonce': s.body.nonce } });
-    const ev = one(h.ctx.db, 'SELECT id FROM attendance_events WHERE scan_session_id = ?', s.body.scanSessionId)!;
+    const ev = (await one(h.ctx.db, 'SELECT id FROM attendance_events WHERE scan_session_id = ?', s.body.scanSessionId))!;
     const r = await own.post(`/api/admin/events/${ev.id}/review`, { decision: 'rejected', reason: 'testing self review' });
     assert.equal(r.status, 403);
     assert.equal(r.body.error.code, 'self_review');
@@ -162,12 +162,12 @@ describe('reviews and exceptions', () => {
     const entry = audit.body.entries.find((e: any) => e.action === 'review.rejected');
     assert.equal(entry.actor_id, h.users.reviewer.id);
     assert.equal(entry.details.reason, 'Employee was on leave that day');
-    assert.throws(() => h.ctx.db.prepare('UPDATE audit_log SET action = 1').run(), /append-only/);
-    assert.throws(() => h.ctx.db.prepare('DELETE FROM audit_log').run(), /append-only/);
+    await assert.rejects(run(h.ctx.db, "UPDATE audit_log SET action = 'x'"), /append-only/);
+    await assert.rejects(run(h.ctx.db, 'DELETE FROM audit_log'), /append-only/);
   });
 
   test('CSV exports contain no selfie data and neutralize formulas', async () => {
-    h.ctx.db.prepare("UPDATE users SET full_name = '=HYPERLINK(\"http://x\")' WHERE id = ?").run(h.users.emp.id);
+    await run(h.ctx.db, "UPDATE users SET full_name = '=HYPERLINK(\"http://x\")' WHERE id = ?", h.users.emp.id);
     const r = await admin.get(`/api/admin/users/${h.users.emp.id}/export.csv?from=2026-11-01&to=2026-11-05`);
     assert.equal(r.status, 200);
     assert.match(r.headers.get('content-type')!, /text\/csv/);

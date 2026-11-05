@@ -42,10 +42,10 @@ export type Settings = {
       : string;
 };
 
-export function getSettings(ctx: Ctx): Settings {
+export async function getSettings(ctx: Ctx): Promise<Settings> {
   const out: Record<string, unknown> = {};
   for (const [k, spec] of Object.entries(SETTINGS_SPEC)) out[k] = spec.default;
-  for (const row of all(ctx.db, 'SELECT key, value FROM settings')) {
+  for (const row of await all(ctx.db, 'SELECT key, value FROM settings')) {
     if (row.key in SETTINGS_SPEC) out[row.key] = JSON.parse(row.value);
   }
   return out as Settings;
@@ -75,9 +75,9 @@ export function validateSettingsPatch(patch: Record<string, unknown>): Partial<S
   return out as Partial<Settings>;
 }
 
-export function saveSettings(ctx: Ctx, patch: Partial<Settings>, actorId: string): void {
+export async function saveSettings(ctx: Ctx, patch: Partial<Settings>, actorId: string): Promise<void> {
   for (const [k, v] of Object.entries(patch)) {
-    run(
+    await run(
       ctx.db,
       'INSERT INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by',
       k,

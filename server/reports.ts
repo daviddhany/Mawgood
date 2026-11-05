@@ -1,4 +1,4 @@
-import { loadSchedule, segmentsForDate, userTimeZone } from './attendance.ts';
+import { loadSchedule, segmentsOn, userTimeZone } from './attendance.ts';
 import type { Ctx } from './context.ts';
 import { all, one, type Row } from './db.ts';
 import { getSettings, needsReviewSql } from './settings.ts';
@@ -69,14 +69,14 @@ export function shiftView(s: Row, events: Map<string, Row>, adjustedShiftIds: Se
   };
 }
 
-export function dailyRecords(ctx: Ctx, user: Row, from: string, to: string): DayRecord[] {
-  const settings = getSettings(ctx);
-  const tz = userTimeZone(ctx, user, settings);
+export async function dailyRecords(ctx: Ctx, user: Row, from: string, to: string): Promise<DayRecord[]> {
+  const settings = await getSettings(ctx);
+  const tz = await userTimeZone(ctx, user, settings);
   const now = ctx.now();
-  const shifts = all(ctx.db, "SELECT * FROM shifts WHERE user_id = ? AND work_date BETWEEN ? AND ? AND status != 'void' ORDER BY effective_in_at, created_at", user.id, from, to);
+  const shifts = await all(ctx.db, "SELECT * FROM shifts WHERE user_id = ? AND work_date BETWEEN ? AND ? AND status != 'void' ORDER BY effective_in_at, created_at", user.id, from, to);
   const events = new Map<string, Row>();
   if (shifts.length) {
-    for (const e of all(
+    for (const e of await all(
       ctx.db,
       `SELECT id, verification_status FROM attendance_events WHERE user_id = ? AND shift_id IN (${shifts.map(() => '?').join(',')})`,
       user.id,
@@ -86,9 +86,9 @@ export function dailyRecords(ctx: Ctx, user: Row, from: string, to: string): Day
     }
   }
   const adjusted = new Set(
-    all(ctx.db, 'SELECT DISTINCT shift_id FROM adjustments WHERE user_id = ?', user.id).map((r) => r.shift_id as string),
+    (await all(ctx.db, 'SELECT DISTINCT shift_id FROM adjustments WHERE user_id = ?', user.id)).map((r) => r.shift_id as string),
   );
-  const loaded = loadSchedule(ctx, user.schedule_id);
+  const loaded = await loadSchedule(ctx, user.schedule_id);
   const createdDate = localDate(user.created_at, tz);
   const byDate = new Map<string, Row[]>();
   for (const s of shifts) {
@@ -96,14 +96,14 @@ export function dailyRecords(ctx: Ctx, user: Row, from: string, to: string): Day
     byDate.get(s.work_date)!.push(s);
   }
   const holidayDates = new Set(
-    all(ctx.db, "SELECT date FROM holidays WHERE date BETWEEN ? AND ? AND (branch_id IS NULL OR branch_id = IFNULL(?, ''))", from, to, user.branch_id).map(
+    (await all(ctx.db, "SELECT date FROM holidays WHERE date BETWEEN ? AND ? AND (branch_id IS NULL OR branch_id = COALESCE(?, ''))", from, to, user.branch_id)).map(
       (r) => r.date as string,
     ),
   );
 
   return dateRange(from, to).map((date) => {
     // Segments that ended before the account existed are not expected attendance.
-    const segs = (loaded ? segmentsForDate(ctx, loaded.schedule, loaded.segments, date, tz, user.branch_id) : []).filter((s) => s.endAt > user.created_at);
+    const segs = (loaded && !holidayDates.has(date) ? segmentsOn(loaded.schedule, loaded.segments, date, tz) : []).filter((s) => s.endAt > user.created_at);
     const views = (byDate.get(date) ?? []).map((s) => shiftView(s, events, adjusted));
     const worked = views.reduce((a, v) => a + v.workedMinutes, 0);
     const late = views.reduce((a, v) => Math.max(a, v.lateMinutes), 0);
@@ -132,10 +132,10 @@ export function summarize(days: DayRecord[]) {
   };
 }
 
-export function dashboard(ctx: Ctx) {
-  const settings = getSettings(ctx);
+export async function dashboard(ctx: Ctx) {
+  const settings = await getSettings(ctx);
   const today = localDate(ctx.now(), settings.org_timezone);
-  const users = all(
+  const users = await all(
     ctx.db,
     `SELECT u.*, b.name AS branch_name, d.name AS department_name FROM users u
      LEFT JOIN branches b ON b.id = u.branch_id LEFT JOIN departments d ON d.id = u.department_id
@@ -147,16 +147,16 @@ export function dashboard(ctx: Ctx) {
   const absent: Row[] = [];
   const notArrived: Row[] = [];
   for (const u of users) {
-    const [day] = dailyRecords(ctx, u, today, today);
+    const [day] = await dailyRecords(ctx, u, today, today);
     const brief = { id: u.id, fullName: u.full_name, employeeNumber: u.employee_number, branch: u.branch_name, department: u.department_name };
     if (day.scheduled.length) expected.push({ ...brief, scheduledStart: day.scheduled[0].start });
-    const open = one(ctx.db, "SELECT effective_in_at FROM shifts WHERE user_id = ? AND status = 'open'", u.id);
+    const open = await one(ctx.db, "SELECT effective_in_at FROM shifts WHERE user_id = ? AND status = 'open'", u.id);
     if (open) clockedIn.push({ ...brief, since: open.effective_in_at });
     if (day.lateMinutes > 0) late.push({ ...brief, lateMinutes: day.lateMinutes });
     if (day.status === 'absent') absent.push(brief);
     if (day.status === 'not_arrived') notArrived.push({ ...brief, scheduledStart: day.scheduled[0]?.start });
   }
-  const missingClockOut = all(
+  const missingClockOut = (await all(
     ctx.db,
     `SELECT s.id AS shift_id, s.work_date, s.effective_in_at, s.status, s.segment_end_at, u.id, u.full_name, u.employee_number FROM shifts s
      JOIN users u ON u.id = s.user_id
@@ -165,15 +165,15 @@ export function dashboard(ctx: Ctx) {
      ORDER BY s.work_date DESC LIMIT 50`,
     addDays(today, -7),
     ctx.now(),
-  ).map((r) => ({ id: r.id, fullName: r.full_name, employeeNumber: r.employee_number, shiftId: r.shift_id, workDate: r.work_date, clockIn: r.effective_in_at, status: r.status }));
-  const pending = one(ctx.db, `SELECT COUNT(*) AS n FROM attendance_events WHERE ${needsReviewSql(settings)}`);
-  const openExceptions = one(ctx.db, "SELECT COUNT(*) AS n FROM exception_requests WHERE status = 'open'");
-  const corrections = recentAdjustments(ctx, null, 8);
-  const alerts = all(
+  )).map((r) => ({ id: r.id, fullName: r.full_name, employeeNumber: r.employee_number, shiftId: r.shift_id, workDate: r.work_date, clockIn: r.effective_in_at, status: r.status }));
+  const pending = await one(ctx.db, `SELECT COUNT(*) AS n FROM attendance_events WHERE ${needsReviewSql(settings)}`);
+  const openExceptions = await one(ctx.db, "SELECT COUNT(*) AS n FROM exception_requests WHERE status = 'open'");
+  const corrections = await recentAdjustments(ctx, null, 8);
+  const alerts = (await all(
     ctx.db,
     `SELECT a.id, a.type, a.severity, a.created_at, a.status, u.full_name FROM security_alerts a LEFT JOIN users u ON u.id = a.user_id
      WHERE a.status = 'open' ORDER BY a.created_at DESC LIMIT 8`,
-  ).map((a) => ({ id: a.id, type: a.type, severity: a.severity, createdAt: a.created_at, userName: a.full_name }));
+  )).map((a) => ({ id: a.id, type: a.type, severity: a.severity, createdAt: a.created_at, userName: a.full_name }));
   return {
     date: today,
     counts: {
@@ -197,14 +197,14 @@ export function dashboard(ctx: Ctx) {
   };
 }
 
-export function recentAdjustments(ctx: Ctx, userId: string | null, limit = 50) {
-  return all(
+export async function recentAdjustments(ctx: Ctx, userId: string | null, limit = 50) {
+  return (await all(
     ctx.db,
     `SELECT a.*, u.full_name AS employee_name, c.full_name AS created_by_name, s.work_date FROM adjustments a
      JOIN users u ON u.id = a.user_id JOIN users c ON c.id = a.created_by JOIN shifts s ON s.id = a.shift_id
      ${userId ? 'WHERE a.user_id = ?' : ''} ORDER BY a.created_at DESC LIMIT ${Math.min(Math.max(limit, 1), 500)}`,
     ...(userId ? [userId] : []),
-  ).map((a) => ({
+  )).map((a) => ({
     id: a.id,
     shiftId: a.shift_id,
     workDate: a.work_date,
@@ -228,8 +228,8 @@ export function csvCell(v: unknown): string {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-export function attendanceCsv(ctx: Ctx, user: Row, days: DayRecord[]): string {
-  const tz = userTimeZone(ctx, user, getSettings(ctx));
+export async function attendanceCsv(ctx: Ctx, user: Row, days: DayRecord[]): Promise<string> {
+  const tz = await userTimeZone(ctx, user, await getSettings(ctx));
   const fmt = (ms: number | null) => {
     if (ms === null) return '';
     const p = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit' });

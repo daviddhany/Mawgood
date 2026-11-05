@@ -38,15 +38,15 @@ export function deviceLabel(ua: string | undefined): string {
   return `${browser} on ${os}`;
 }
 
-export function registerDevice(ctx: Ctx, user: Row, token: string, ua: string | undefined): Row {
+export async function registerDevice(ctx: Ctx, user: Row, token: string, ua: string | undefined): Promise<Row> {
   const now = ctx.now();
   const hash = sha256(token);
-  const existing = one(ctx.db, 'SELECT * FROM devices WHERE user_id = ? AND token_hash = ?', user.id, hash);
+  const existing = await one(ctx.db, 'SELECT * FROM devices WHERE user_id = ? AND token_hash = ?', user.id, hash);
   if (existing) {
-    run(ctx.db, 'UPDATE devices SET last_seen_at = ? WHERE id = ?', now, existing.id);
+    await run(ctx.db, 'UPDATE devices SET last_seen_at = ? WHERE id = ?', now, existing.id);
     return existing;
   }
-  const others = one(
+  const others = await one(
     ctx.db,
     "SELECT COUNT(DISTINCT user_id) AS n FROM devices WHERE token_hash = ? AND user_id != ? AND status != 'revoked' AND last_seen_at > ?",
     hash,
@@ -54,14 +54,14 @@ export function registerDevice(ctx: Ctx, user: Row, token: string, ua: string | 
     now - 30 * 86400_000,
   );
   if (Number(others?.n ?? 0) > 0) {
-    raiseAlert(ctx, 'shared_device', 'medium', user.id, { otherAccounts: Number(others!.n) });
+    await raiseAlert(ctx, 'shared_device', 'medium', user.id, { otherAccounts: Number(others!.n) });
   }
-  const hasTrusted = one(ctx.db, "SELECT 1 FROM devices WHERE user_id = ? AND status = 'trusted'", user.id);
+  const hasTrusted = await one(ctx.db, "SELECT 1 FROM devices WHERE user_id = ? AND status = 'trusted'", user.id);
   // Trust on first use: the very first browser an employee signs in with is trusted; later ones
   // are "pending" until an Admin approves them (the device replacement process).
   const status = hasTrusted ? 'pending' : 'trusted';
   const id = newId();
-  run(
+  await run(
     ctx.db,
     'INSERT INTO devices (id, user_id, token_hash, label, status, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     id,
@@ -72,13 +72,13 @@ export function registerDevice(ctx: Ctx, user: Row, token: string, ua: string | 
     now,
     now,
   );
-  if (hasTrusted) raiseAlert(ctx, 'new_device', 'low', user.id, { label: deviceLabel(ua) });
-  return one(ctx.db, 'SELECT * FROM devices WHERE id = ?', id)!;
+  if (hasTrusted) await raiseAlert(ctx, 'new_device', 'low', user.id, { label: deviceLabel(ua) });
+  return (await one(ctx.db, 'SELECT * FROM devices WHERE id = ?', id))!;
 }
 
-export function currentDevice(ctx: Ctx, req: Request, userId: string): Row | undefined {
+export async function currentDevice(ctx: Ctx, req: Request, userId: string): Promise<Row | undefined> {
   const header = req.headers['x-device-token'];
   const token = maybeAuth(req)?.via === 'bearer' ? (typeof header === 'string' ? header : undefined) : cookies(req)[cookieNames(ctx).device];
   if (!token) return undefined;
-  return one(ctx.db, 'SELECT * FROM devices WHERE user_id = ? AND token_hash = ?', userId, sha256(token));
+  return await one(ctx.db, 'SELECT * FROM devices WHERE user_id = ? AND token_hash = ?', userId, sha256(token));
 }

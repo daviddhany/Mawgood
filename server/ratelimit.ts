@@ -1,34 +1,38 @@
+import { one, run, type DB } from './db.ts';
 import { HttpError } from './errors.ts';
 
-type Bucket = { count: number; resetAt: number };
-
 /**
- * Fixed-window in-memory limiter. Adequate for a single server process; when running several
- * instances, replace with a shared store (e.g. Redis) so limits apply across instances.
+ * Fixed-window limiter stored in Postgres, so limits hold across serverless instances.
+ * One atomic upsert per hit: the window resets when it has expired, otherwise the count grows.
  */
 export class RateLimiter {
-  private buckets = new Map<string, Bucket>();
+  private db: DB;
   private now: () => number;
-  private lastSweep = 0;
 
-  constructor(now: () => number) {
+  constructor(db: DB, now: () => number) {
+    this.db = db;
     this.now = now;
   }
 
-  hit(key: string, limit: number, windowMs: number): { allowed: boolean; retryAfterMs: number } {
+  async hit(key: string, limit: number, windowMs: number): Promise<{ allowed: boolean; retryAfterMs: number }> {
     const now = this.now();
-    if (now - this.lastSweep > 60_000) this.sweep(now);
-    let b = this.buckets.get(key);
-    if (!b || b.resetAt <= now) {
-      b = { count: 0, resetAt: now + windowMs };
-      this.buckets.set(key, b);
-    }
-    b.count++;
-    return { allowed: b.count <= limit, retryAfterMs: Math.max(0, b.resetAt - now) };
+    const row = (await one(
+      this.db,
+      `INSERT INTO rate_limits (key, count, reset_at) VALUES (?, 1, ?)
+       ON CONFLICT (key) DO UPDATE SET
+         count = CASE WHEN rate_limits.reset_at <= ? THEN 1 ELSE rate_limits.count + 1 END,
+         reset_at = CASE WHEN rate_limits.reset_at <= ? THEN EXCLUDED.reset_at ELSE rate_limits.reset_at END
+       RETURNING count, reset_at`,
+      key,
+      now + windowMs,
+      now,
+      now,
+    ))!;
+    return { allowed: row.count <= limit, retryAfterMs: Math.max(0, row.reset_at - now) };
   }
 
-  enforce(key: string, limit: number, windowMs: number): void {
-    const r = this.hit(key, limit, windowMs);
+  async enforce(key: string, limit: number, windowMs: number): Promise<void> {
+    const r = await this.hit(key, limit, windowMs);
     if (!r.allowed) {
       throw new HttpError(429, 'rate_limited', 'Too many attempts. Please wait and try again.', {
         retryAfterSeconds: Math.ceil(r.retryAfterMs / 1000),
@@ -36,16 +40,16 @@ export class RateLimiter {
     }
   }
 
-  reset(key: string): void {
-    this.buckets.delete(key);
+  async reset(key: string): Promise<void> {
+    await run(this.db, 'DELETE FROM rate_limits WHERE key = ?', key);
   }
 
-  clear(): void {
-    this.buckets.clear();
+  async clear(): Promise<void> {
+    await run(this.db, 'DELETE FROM rate_limits');
   }
 
-  private sweep(now: number) {
-    this.lastSweep = now;
-    for (const [k, b] of this.buckets) if (b.resetAt <= now) this.buckets.delete(k);
+  /** Removes expired windows (run by the scheduled job). */
+  async sweep(): Promise<void> {
+    await run(this.db, 'DELETE FROM rate_limits WHERE reset_at <= ?', this.now());
   }
 }

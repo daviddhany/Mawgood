@@ -14,7 +14,7 @@ before(async () => {
   h = await setup();
 });
 after(() => h.close());
-beforeEach(() => h.ctx.limiter.clear());
+beforeEach(async () => await h.ctx.limiter.clear());
 
 function selfieFile(storageKey: string) {
   return path.join(h.ctx.config.selfieDir, storageKey.slice(0, 2), `${storageKey}.bin`);
@@ -27,7 +27,7 @@ describe('selfie retention', () => {
     h.setTime('2026-11-02', '09:00');
     await clock(h, emp);
     await clock(h, emp2);
-    const [a, b] = all(h.ctx.db, 'SELECT * FROM selfies ORDER BY user_id = ? DESC', h.users.emp.id);
+    const [a, b] = await all(h.ctx.db, 'SELECT * FROM selfies ORDER BY user_id = ? DESC', h.users.emp.id);
     assert.ok(fs.existsSync(selfieFile(a.storage_key)));
 
     const sa = await loggedIn(h, h.users.superAdmin);
@@ -35,27 +35,27 @@ describe('selfie retention', () => {
     assert.equal(hold.status, 200);
 
     h.advance(29 * 86400_000);
-    assert.equal(runRetention(h.ctx).deleted, 0, 'not yet expired at 29 days');
+    assert.equal((await runRetention(h.ctx)).deleted, 0, 'not yet expired at 29 days');
     h.advance(2 * 86400_000);
-    assert.equal(runRetention(h.ctx).deleted, 1);
+    assert.equal((await runRetention(h.ctx)).deleted, 1);
 
-    const da = one(h.ctx.db, 'SELECT * FROM selfies WHERE id = ?', a.id)!;
+    const da = (await one(h.ctx.db, 'SELECT * FROM selfies WHERE id = ?', a.id))!;
     assert.ok(da.deleted_at);
     assert.equal(da.deleted_reason, 'retention_expired');
     assert.equal(fs.existsSync(selfieFile(a.storage_key)), false);
     assert.ok(fs.existsSync(selfieFile(b.storage_key)), 'legal hold keeps the file');
-    assert.ok(one(h.ctx.db, "SELECT 1 FROM audit_log WHERE action = 'selfie.retention_deleted'"));
-    assert.ok(one(h.ctx.db, "SELECT 1 FROM audit_log WHERE action = 'selfie.legal_hold_set'"));
+    assert.ok(await one(h.ctx.db, "SELECT 1 FROM audit_log WHERE action = 'selfie.retention_deleted'"));
+    assert.ok(await one(h.ctx.db, "SELECT 1 FROM audit_log WHERE action = 'selfie.legal_hold_set'"));
 
     const view = await sa.get(`/api/admin/selfies/${a.id}`);
     assert.equal(view.status, 404);
     assert.equal(view.body.error.code, 'selfie_unavailable');
     // attendance record itself survives
-    assert.ok(one(h.ctx.db, 'SELECT 1 FROM attendance_events WHERE selfie_id = ?', a.id));
+    assert.ok(await one(h.ctx.db, 'SELECT 1 FROM attendance_events WHERE selfie_id = ?', a.id));
 
     // shortening retention applies on next run; releasing the hold allows deletion
     await sa.post(`/api/super/selfies/${b.id}/legal-hold`, { hold: false, reason: 'Investigation closed' });
-    assert.equal(runRetention(h.ctx).deleted, 1);
+    assert.equal((await runRetention(h.ctx)).deleted, 1);
     assert.equal(fs.existsSync(selfieFile(b.storage_key)), false);
   });
 });
@@ -66,9 +66,9 @@ describe('authentication', () => {
     for (let i = 0; i < 5; i++) assert.equal((await c.login(h.users.night, 'wrong-password-123')).status, 401);
     const locked = await c.login(h.users.night);
     assert.equal(locked.status, 423);
-    assert.ok(one(h.ctx.db, "SELECT 1 FROM security_alerts WHERE type = 'account_locked' AND user_id = ?", h.users.night.id));
+    assert.ok(await one(h.ctx.db, "SELECT 1 FROM security_alerts WHERE type = 'account_locked' AND user_id = ?", h.users.night.id));
     h.advance(16 * 60_000);
-    h.ctx.limiter.clear();
+    await h.ctx.limiter.clear();
     assert.equal((await c.login(h.users.night)).status, 200);
   });
 
@@ -80,14 +80,14 @@ describe('authentication', () => {
   });
 
   test('admins must enrol and use TOTP MFA when required', async () => {
-    h.settings({ require_mfa_for_admins: true });
+    await h.settings({ require_mfa_for_admins: true });
     const c = new Client(h.base);
     const login = await c.login(h.users.reviewer);
     assert.equal(login.body.gate, 'mfa_enroll');
     assert.equal((await c.get('/api/admin/dashboard')).body.error.code, 'gate_mfa_enroll');
     const setupRes = await c.post('/api/auth/mfa/setup');
     assert.match(setupRes.body.qrSvg, /^<svg/);
-    const user = one(h.ctx.db, 'SELECT * FROM users WHERE id = ?', h.users.reviewer.id)!;
+    const user = (await one(h.ctx.db, 'SELECT * FROM users WHERE id = ?', h.users.reviewer.id))!;
     assert.notEqual(user.totp_secret_enc, setupRes.body.manualKey, 'secret is encrypted at rest');
     const secret = decryptField(h.ctx.config.fieldKey, user.totp_secret_enc, `totp:${user.id}`);
     const step = Math.floor(h.clock.t / 30000);
@@ -104,15 +104,15 @@ describe('authentication', () => {
     h.advance(30_000);
     const ok = await c2.post('/api/auth/mfa/verify', { code: totpAt(secret, step + 1) });
     assert.equal(ok.body.gate, 'ok');
-    h.settings({ require_mfa_for_admins: false });
+    await h.settings({ require_mfa_for_admins: false });
   });
 
   test('idle sessions expire on the server', async () => {
-    h.settings({ session_idle_minutes: 30 });
+    await h.settings({ session_idle_minutes: 30 });
     const c = await loggedIn(h, h.users.emp2);
     h.rawAdvance(31 * 60_000);
     const r = await c.get('/api/me');
-    h.settings({ session_idle_minutes: 720 });
+    await h.settings({ session_idle_minutes: 720 });
     assert.equal(r.status, 401);
   });
 

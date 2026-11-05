@@ -7,7 +7,7 @@ import { createApp } from '../server/app.ts';
 import { loadConfig } from '../server/config.ts';
 import { createCtx, type Ctx } from '../server/context.ts';
 import { hashPassword, newId, randomToken, sha256 } from '../server/crypto.ts';
-import { one, openDb, run, type Row } from '../server/db.ts';
+import { closeDb, one, openDb, run, type Row } from '../server/db.ts';
 import { issueToken } from '../server/qr.ts';
 import { saveSettings, type Settings } from '../server/settings.ts';
 import { zonedToMs } from '../server/time.ts';
@@ -19,7 +19,9 @@ export type Harness = {
   ctx: Ctx;
   base: string;
   clock: { t: number };
+  /** Moves the clock; sessions are kept alive (as if the person keeps using the app). */
   advance: (ms: number) => void;
+  /** Moves the clock without keeping sessions alive (to test idle timeouts). */
   rawAdvance: (ms: number) => void;
   setTime: (date: string, time: string) => void;
   close: () => Promise<void>;
@@ -28,9 +30,12 @@ export type Harness = {
   schedule: Row;
   nightSchedule: Row;
   users: Record<'emp' | 'emp2' | 'admin' | 'reviewer' | 'superAdmin' | 'night', Row>;
-  qr: () => string;
-  settings: (patch: Partial<Settings>) => void;
+  qr: () => Promise<string>;
+  settings: (patch: Partial<Settings>) => Promise<void>;
 };
+
+// Clients refresh session activity before each request after a clock jump (see Client.req).
+let pendingTouch: (() => Promise<void>) | null = null;
 
 export async function setup(): Promise<Harness> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hadir-test-'));
@@ -44,7 +49,8 @@ export async function setup(): Promise<Harness> {
     SCRYPT_N: '1024',
     APP_ORIGIN: 'http://localhost',
   });
-  const db = openDb(config.dbFile);
+  // Each test file gets its own in-memory Postgres (PGlite).
+  const db = await openDb({ dir: ':memory:' });
   const clock = { t: zonedToMs('2026-11-02', '08:55', TZ) }; // a Monday
   const ctx = createCtx(config, db, () => clock.t);
   const server = createApp(ctx).listen(0, '127.0.0.1');
@@ -53,18 +59,18 @@ export async function setup(): Promise<Harness> {
 
   const now = clock.t;
   const branchId = newId();
-  run(db, 'INSERT INTO branches (id, name, code, timezone, latitude, longitude, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', branchId, 'Main Office', 'MAIN', TZ, 30.0444, 31.2357, now);
+  await run(db, 'INSERT INTO branches (id, name, code, timezone, latitude, longitude, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', branchId, 'Main Office', 'MAIN', TZ, 30.0444, 31.2357, now);
   const scheduleId = newId();
-  run(db, 'INSERT INTO schedules (id, name, grace_minutes, created_at) VALUES (?, ?, 10, ?)', scheduleId, 'Day 9-5', now);
-  for (let wd = 0; wd < 7; wd++) run(db, 'INSERT INTO schedule_segments (id, schedule_id, weekday, start_time, end_time) VALUES (?, ?, ?, ?, ?)', newId(), scheduleId, wd, '09:00', '17:00');
+  await run(db, 'INSERT INTO schedules (id, name, grace_minutes, created_at) VALUES (?, ?, 10, ?)', scheduleId, 'Day 9-5', now);
+  for (let wd = 0; wd < 7; wd++) await run(db, 'INSERT INTO schedule_segments (id, schedule_id, weekday, start_time, end_time) VALUES (?, ?, ?, ?, ?)', newId(), scheduleId, wd, '09:00', '17:00');
   const nightId = newId();
-  run(db, 'INSERT INTO schedules (id, name, grace_minutes, created_at) VALUES (?, ?, 10, ?)', nightId, 'Night 22-06', now);
-  for (let wd = 0; wd < 7; wd++) run(db, 'INSERT INTO schedule_segments (id, schedule_id, weekday, start_time, end_time) VALUES (?, ?, ?, ?, ?)', newId(), nightId, wd, '22:00', '06:00');
+  await run(db, 'INSERT INTO schedules (id, name, grace_minutes, created_at) VALUES (?, ?, 10, ?)', nightId, 'Night 22-06', now);
+  for (let wd = 0; wd < 7; wd++) await run(db, 'INSERT INTO schedule_segments (id, schedule_id, weekday, start_time, end_time) VALUES (?, ?, ?, ?, ?)', newId(), nightId, wd, '22:00', '06:00');
 
   const hash = await hashPassword(PASSWORD, 1024);
-  const mk = (num: string, role: string, extra: Record<string, unknown> = {}) => {
+  const mk = async (num: string, role: string, extra: Record<string, unknown> = {}) => {
     const id = newId();
-    run(
+    await run(
       db,
       `INSERT INTO users (id, employee_number, email, full_name, role, password_hash, branch_id, schedule_id, can_review_selfies, notice_ack_at, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -81,50 +87,55 @@ export async function setup(): Promise<Harness> {
       now - 86400_000 * 30,
       now,
     );
-    return one(db, 'SELECT * FROM users WHERE id = ?', id)!;
+    return (await one(db, 'SELECT * FROM users WHERE id = ?', id))!;
   };
   const users = {
-    emp: mk('E001', 'employee'),
-    emp2: mk('E002', 'employee'),
-    night: mk('E003', 'employee', { schedule: nightId }),
-    admin: mk('A001', 'admin'),
-    reviewer: mk('A002', 'admin', { reviewer: true }),
-    superAdmin: mk('S001', 'super_admin'),
+    emp: await mk('E001', 'employee'),
+    emp2: await mk('E002', 'employee'),
+    night: await mk('E003', 'employee', { schedule: nightId }),
+    admin: await mk('A001', 'admin'),
+    reviewer: await mk('A002', 'admin', { reviewer: true }),
+    superAdmin: await mk('S001', 'super_admin'),
   };
   const displayId = newId();
-  run(db, "INSERT INTO display_devices (id, branch_id, name, token_hash, status, created_by, created_at) VALUES (?, ?, 'Lobby', ?, 'active', ?, ?)", displayId, branchId, sha256(randomToken()), users.superAdmin.id, now);
+  await run(db, "INSERT INTO display_devices (id, branch_id, name, token_hash, status, created_by, created_at) VALUES (?, ?, 'Lobby', ?, 'active', ?, ?)", displayId, branchId, sha256(randomToken()), users.superAdmin.id, now);
   // Most tests do not exercise MFA; one test turns it back on.
-  saveSettings(ctx, { require_mfa_for_admins: false, session_idle_minutes: 720, session_absolute_hours: 720, scan_review_policy: 'manual' }, 'test');
+  await saveSettings(ctx, { require_mfa_for_admins: false, session_idle_minutes: 720, session_absolute_hours: 720, scan_review_policy: 'manual' }, 'test');
 
   // Time jumps simulate an employee who keeps using the app, so sessions stay alive across days.
-  const touch = () => run(db, 'UPDATE sessions SET last_seen_at = ?, expires_at = MAX(expires_at, ?) WHERE revoked_at IS NULL', clock.t, clock.t + 3600_000);
+  const touch = async () => {
+    await run(db, 'UPDATE sessions SET last_seen_at = ?, expires_at = GREATEST(expires_at, ?) WHERE revoked_at IS NULL', clock.t, clock.t + 3600_000);
+  };
   return {
     ctx,
     base,
     clock,
     advance: (ms) => {
       clock.t += ms;
-      touch();
+      pendingTouch = touch;
     },
     setTime: (date, time) => {
       clock.t = zonedToMs(date, time, TZ);
-      touch();
+      pendingTouch = touch;
     },
-    rawAdvance: (ms) => (clock.t += ms),
+    rawAdvance: (ms) => {
+      clock.t += ms;
+      pendingTouch = null;
+    },
     close: () =>
       new Promise((r) =>
-        server.close(() => {
-          db.close();
+        server.close(async () => {
+          await closeDb(db);
           fs.rmSync(dir, { recursive: true, force: true });
           r();
         }),
       ),
-    branch: one(db, 'SELECT * FROM branches WHERE id = ?', branchId)!,
-    display: one(db, 'SELECT * FROM display_devices WHERE id = ?', displayId)!,
-    schedule: one(db, 'SELECT * FROM schedules WHERE id = ?', scheduleId)!,
-    nightSchedule: one(db, 'SELECT * FROM schedules WHERE id = ?', nightId)!,
+    branch: (await one(db, 'SELECT * FROM branches WHERE id = ?', branchId))!,
+    display: (await one(db, 'SELECT * FROM display_devices WHERE id = ?', displayId))!,
+    schedule: (await one(db, 'SELECT * FROM schedules WHERE id = ?', scheduleId))!,
+    nightSchedule: (await one(db, 'SELECT * FROM schedules WHERE id = ?', nightId))!,
     users,
-    qr: () => issueToken(ctx, one(db, 'SELECT * FROM display_devices WHERE id = ?', displayId)!).token,
+    qr: async () => (await issueToken(ctx, (await one(db, 'SELECT * FROM display_devices WHERE id = ?', displayId))!)).token,
     settings: (patch) => saveSettings(ctx, patch, 'test'),
   };
 }
@@ -141,6 +152,11 @@ export class Client {
   }
 
   async req(method: string, p: string, body?: unknown, opts: { headers?: Record<string, string>; raw?: Buffer; noCsrf?: boolean } = {}): Promise<Res> {
+    if (pendingTouch) {
+      const touch = pendingTouch;
+      pendingTouch = null;
+      await touch();
+    }
     const headers: Record<string, string> = { ...(opts.headers ?? {}) };
     if (this.jar.size) headers.cookie = [...this.jar].map(([k, v]) => `${k}=${v}`).join('; ');
     if (method !== 'GET' && this.csrf && !opts.noCsrf) headers['x-csrf-token'] = this.csrf;
@@ -218,7 +234,7 @@ export async function submitSelfie(c: Client, scan: { scanSessionId: string; non
 
 /** Full happy-path scan: start + selfie. */
 export async function clock(h: Harness, c: Client): Promise<Res> {
-  const s = await startScan(c, h.qr());
+  const s = await startScan(c, await h.qr());
   if (s.status !== 200) return s;
   return submitSelfie(c, s.body);
 }

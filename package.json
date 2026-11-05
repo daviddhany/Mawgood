@@ -5,7 +5,7 @@
   "description": "Hadir: QR + selfie employee attendance system",
   "type": "module",
   "engines": {
-    "node": ">=24.0.0"
+    "node": "24.x"
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/index.ts",
@@ -16,18 +16,25 @@
     "typecheck": "tsc --noEmit",
     "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 \"tests/**/*.test.ts\"",
     "seed-demo": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/cli/seed-demo.ts",
-    "build-icons": "node --disable-warning=ExperimentalWarning branding/build-icons.ts"
+    "build-icons": "node --disable-warning=ExperimentalWarning branding/build-icons.ts",
+    "postinstall": "node scripts/copy-vendor.mjs",
+    "create-superadmin:production": "node --env-file=.env.production.local --disable-warning=ExperimentalWarning server/cli/create-superadmin.ts --production"
   },
   "dependencies": {
+    "@vercel/blob": "^2.8.2",
     "express": "5.1.0",
     "jsqr": "1.4.0",
+    "pg": "^8.23.1",
     "qrcode": "1.5.4"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.5.15",
     "@resvg/resvg-js": "^2.6.2",
     "@types/express": "5.0.3",
     "@types/node": "24.3.0",
+    "@types/pg": "^8.23.1",
     "@types/qrcode": "1.5.5",
-    "typescript": "5.9.2"
+    "typescript": "5.9.2",
+    "vercel": "^65.11.0"
   }
 }

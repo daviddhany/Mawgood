@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
-import { one } from '../server/db.ts';
+import { one, run } from '../server/db.ts';
 import { fakeJpeg, PASSWORD, setup, type Harness } from './helpers.ts';
 
 let h: Harness;
@@ -9,9 +9,9 @@ before(async () => {
   h = await setup();
 });
 after(() => h.close());
-beforeEach(() => {
+beforeEach(async () => {
   h.advance(10 * 60_000);
-  h.ctx.limiter.clear();
+  await h.ctx.limiter.clear();
 });
 
 const UA = 'HadirMobile/1.0 (android)';
@@ -57,7 +57,7 @@ describe('mobile app authentication', () => {
     assert.match(r.body.sessionToken, /^[A-Za-z0-9_-]{43}$/);
     assert.match(r.body.deviceToken, /^[A-Za-z0-9_-]{43}$/);
     assert.deepEqual(r.cookies, []);
-    const dev = one(h.ctx.db, 'SELECT label FROM devices WHERE user_id = ? ORDER BY first_seen_at DESC', h.users.emp.id)!;
+    const dev = (await one(h.ctx.db, 'SELECT label FROM devices WHERE user_id = ? ORDER BY first_seen_at DESC', h.users.emp.id))!;
     assert.equal(dev.label, 'Hadir app on Android');
     // web logins never receive tokens in the body
     const web = await fetch(h.base + '/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: h.users.emp2.email, password: PASSWORD }) });
@@ -81,14 +81,14 @@ describe('mobile app authentication', () => {
     m.session = '';
     await m.login(h.users.night.email);
     assert.equal(m.device, first);
-    const rows = one(h.ctx.db, 'SELECT COUNT(*) AS n FROM devices WHERE user_id = ?', h.users.night.id)!;
+    const rows = (await one(h.ctx.db, 'SELECT COUNT(*) AS n FROM devices WHERE user_id = ?', h.users.night.id))!;
     assert.equal(rows.n, 1);
   });
 
   test('full scan with Bearer auth, and device binding is enforced', async () => {
     const m = new MobileClient(h.base);
     await m.login(h.users.night.email);
-    const s = await m.req('POST', '/api/scan/start', { qr: h.qr() });
+    const s = await m.req('POST', '/api/scan/start', { qr: await h.qr() });
     assert.equal(s.status, 200, JSON.stringify(s.body));
 
     const other = new MobileClient(h.base);
@@ -104,13 +104,13 @@ describe('mobile app authentication', () => {
   });
 
   test('a location the OS reports as mocked is flagged for review', async () => {
-    h.ctx.db.prepare('UPDATE branches SET geofence_enabled = 1, geofence_radius_m = 200 WHERE id = ?').run(h.branch.id);
+    await run(h.ctx.db, 'UPDATE branches SET geofence_enabled = 1, geofence_radius_m = 200 WHERE id = ?', h.branch.id);
     const m = new MobileClient(h.base);
     await m.login(h.users.emp.email);
-    const s = await m.req('POST', '/api/scan/start', { qr: h.qr(), location: { lat: 30.0444, lng: 31.2357, accuracy: 15, mocked: true } });
-    h.ctx.db.prepare('UPDATE branches SET geofence_enabled = 0 WHERE id = ?').run(h.branch.id);
+    const s = await m.req('POST', '/api/scan/start', { qr: await h.qr(), location: { lat: 30.0444, lng: 31.2357, accuracy: 15, mocked: true } });
+    await run(h.ctx.db, 'UPDATE branches SET geofence_enabled = 0 WHERE id = ?', h.branch.id);
     assert.equal(s.status, 200, JSON.stringify(s.body));
-    const row = one(h.ctx.db, 'SELECT risk_flags, location_status, distance_m FROM scan_sessions WHERE id = ?', s.body.scanSessionId)!;
+    const row = (await one(h.ctx.db, 'SELECT risk_flags, location_status, distance_m FROM scan_sessions WHERE id = ?', s.body.scanSessionId))!;
     assert.ok(JSON.parse(row.risk_flags).includes('location_mocked'));
     assert.equal(row.location_status, 'mocked');
     assert.equal(row.distance_m, 0);

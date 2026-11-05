@@ -9,14 +9,14 @@ let reviewer: Client;
 
 before(async () => {
   h = await setup();
-  h.settings({ scan_review_policy: 'auto' });
+  await h.settings({ scan_review_policy: 'auto' });
   admin = await loggedIn(h, h.users.admin);
   reviewer = await loggedIn(h, h.users.reviewer);
 });
 after(() => h.close());
-beforeEach(() => {
+beforeEach(async () => {
   h.advance(10 * 60_000);
-  h.ctx.limiter.clear();
+  await h.ctx.limiter.clear();
 });
 
 describe('automatic acceptance', () => {
@@ -39,7 +39,7 @@ describe('automatic acceptance', () => {
 
   test('a scan without a photo is recorded too, and noted as an exception', async () => {
     const c = await loggedIn(h, h.users.emp2);
-    const s = await startScan(c, h.qr());
+    const s = await startScan(c, await h.qr());
     const r = await c.post(`/api/scan/${s.body.scanSessionId}/exception`, { category: 'camera_denied', note: 'Camera blocked by phone' }, { headers: { 'x-scan-nonce': s.body.nonce } });
     assert.equal(r.body.result, 'recorded');
     assert.equal(r.body.verificationStatus, 'exception');
@@ -47,18 +47,18 @@ describe('automatic acceptance', () => {
   });
 
   test('an Admin can still reject an accepted scan, with a reason', async () => {
-    const ev = one(h.ctx.db, "SELECT id FROM attendance_events WHERE user_id = ? AND verification_status = 'captured' ORDER BY server_time DESC", h.users.emp.id)!;
+    const ev = (await one(h.ctx.db, "SELECT id FROM attendance_events WHERE user_id = ? AND verification_status = 'captured' ORDER BY server_time DESC", h.users.emp.id))!;
     const r = await reviewer.post(`/api/admin/events/${ev.id}/review`, { decision: 'rejected', reason: 'Not the employee in the photo' });
     assert.equal(r.status, 200);
-    assert.equal(one(h.ctx.db, 'SELECT verification_status FROM attendance_events WHERE id = ?', ev.id)!.verification_status, 'rejected');
+    assert.equal((await one(h.ctx.db, 'SELECT verification_status FROM attendance_events WHERE id = ?', ev.id))!.verification_status, 'rejected');
   });
 
   test('switching back to manual sends flagged scans to the queue again', async () => {
-    h.settings({ scan_review_policy: 'manual' });
+    await h.settings({ scan_review_policy: 'manual' });
     const fresh = new Client(h.base);
     await fresh.login(h.users.emp2);
     const r = await clock(h, fresh);
-    h.settings({ scan_review_policy: 'auto' });
+    await h.settings({ scan_review_policy: 'auto' });
     assert.equal(r.body.result, 'pending_review');
   });
 });
@@ -74,7 +74,7 @@ describe('attendance feed', () => {
     assert.ok(item.selfieId);
     const photo = await reviewer.get(`/api/admin/selfies/${item.selfieId}`);
     assert.equal(photo.headers.get('content-type'), 'image/jpeg');
-    assert.ok(one(h.ctx.db, "SELECT 1 FROM audit_log WHERE action = 'selfie.viewed' AND actor_id = ? AND target_id = ?", h.users.reviewer.id, item.selfieId));
+    assert.ok(await one(h.ctx.db, "SELECT 1 FROM audit_log WHERE action = 'selfie.viewed' AND actor_id = ? AND target_id = ?", h.users.reviewer.id, item.selfieId));
   });
 
   test('non-reviewer Admins see the feed without photo ids; employees cannot see it', async () => {

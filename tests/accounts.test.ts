@@ -11,7 +11,7 @@ before(async () => {
   admin = await loggedIn(h, h.users.admin);
 });
 after(() => h.close());
-beforeEach(() => h.ctx.limiter.clear());
+beforeEach(async () => await h.ctx.limiter.clear());
 
 const newEmployee = (n: string, extra: Record<string, unknown> = {}) => ({
   fullName: `New Person ${n}`,
@@ -27,11 +27,11 @@ describe('Admins creating accounts', () => {
     const r = await admin.post('/api/admin/users', newEmployee('1'));
     assert.equal(r.status, 201, JSON.stringify(r.body));
     assert.ok(r.body.temporaryPassword.length >= 16);
-    const u = one(h.ctx.db, 'SELECT * FROM users WHERE id = ?', r.body.id)!;
+    const u = (await one(h.ctx.db, 'SELECT * FROM users WHERE id = ?', r.body.id))!;
     assert.equal(u.role, 'employee');
     assert.equal(u.must_change_password, 1);
     assert.equal(u.can_review_selfies, 0);
-    assert.ok(one(h.ctx.db, "SELECT 1 FROM audit_log WHERE action = 'user.created' AND actor_id = ? AND target_id = ?", h.users.admin.id, u.id));
+    assert.ok(await one(h.ctx.db, "SELECT 1 FROM audit_log WHERE action = 'user.created' AND actor_id = ? AND target_id = ?", h.users.admin.id, u.id));
 
     const c = new Client(h.base);
     const login = await c.login(u, r.body.temporaryPassword);
@@ -44,14 +44,14 @@ describe('Admins creating accounts', () => {
       assert.equal(r.status, 403, role);
       assert.equal(r.body.error.code, 'role_not_allowed');
     }
-    assert.equal(one(h.ctx.db, "SELECT COUNT(*) AS n FROM users WHERE email LIKE 'newadmin%' OR email LIKE 'newsuper_admin%'")!.n, 0);
-    assert.ok(one(h.ctx.db, "SELECT 1 FROM audit_log WHERE action = 'user.create_denied' AND actor_id = ?", h.users.admin.id));
+    assert.equal((await one(h.ctx.db, "SELECT COUNT(*) AS n FROM users WHERE email LIKE 'newadmin%' OR email LIKE 'newsuper_admin%'"))!.n, 0);
+    assert.ok(await one(h.ctx.db, "SELECT 1 FROM audit_log WHERE action = 'user.create_denied' AND actor_id = ?", h.users.admin.id));
   });
 
   test('an Admin cannot make someone a photo reviewer', async () => {
     const r = await admin.post('/api/admin/users', newEmployee('2', { canReviewSelfies: true }));
     assert.equal(r.status, 201);
-    assert.equal(one(h.ctx.db, 'SELECT can_review_selfies FROM users WHERE id = ?', r.body.id)!.can_review_selfies, 0);
+    assert.equal((await one(h.ctx.db, 'SELECT can_review_selfies FROM users WHERE id = ?', r.body.id))!.can_review_selfies, 0);
   });
 
   test('creating an account needs a recent password confirmation', async () => {
@@ -80,7 +80,7 @@ describe('Admins creating accounts', () => {
     const sa = await loggedIn(h, h.users.superAdmin);
     const a = await sa.post('/api/admin/users', newEmployee('6', { role: 'admin', canReviewSelfies: true }));
     assert.equal(a.status, 201);
-    assert.equal(one(h.ctx.db, 'SELECT role, can_review_selfies FROM users WHERE id = ?', a.body.id)!.can_review_selfies, 1);
+    assert.equal((await one(h.ctx.db, 'SELECT role, can_review_selfies FROM users WHERE id = ?', a.body.id))!.can_review_selfies, 1);
     const b = await sa.post('/api/super/users', newEmployee('7', { role: 'super_admin' }));
     assert.equal(b.status, 201);
   });

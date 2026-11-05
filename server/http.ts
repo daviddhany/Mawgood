@@ -77,24 +77,24 @@ export function maybeAuth(req: Request): Auth | undefined {
  * Expired/revoked sessions are ignored.
  */
 export function sessionLoader(ctx: Ctx): RequestHandler {
-  return (req, _res, next) => {
+  return async (req, _res, next) => {
     const bearer = bearerToken(req);
     const token = bearer ?? cookies(req)[cookieNames(ctx).session];
     if (!token) return next();
-    const session = one(ctx.db, 'SELECT * FROM sessions WHERE token_hash = ? AND revoked_at IS NULL', sha256(token));
+    const session = await one(ctx.db, 'SELECT * FROM sessions WHERE token_hash = ? AND revoked_at IS NULL', sha256(token));
     if (!session) return next();
     const now = ctx.now();
-    const settings = getSettings(ctx);
+    const settings = await getSettings(ctx);
     if (now > session.expires_at || now - session.last_seen_at > settings.session_idle_minutes * 60_000) {
-      run(ctx.db, "UPDATE sessions SET revoked_at = ?, revoked_reason = 'expired' WHERE id = ?", now, session.id);
+      await run(ctx.db, "UPDATE sessions SET revoked_at = ?, revoked_reason = 'expired' WHERE id = ?", now, session.id);
       return next();
     }
-    const user = one(ctx.db, 'SELECT * FROM users WHERE id = ?', session.user_id);
+    const user = await one(ctx.db, 'SELECT * FROM users WHERE id = ?', session.user_id);
     if (!user || user.status !== 'active') {
-      run(ctx.db, "UPDATE sessions SET revoked_at = ?, revoked_reason = 'user_inactive' WHERE id = ?", now, session.id);
+      await run(ctx.db, "UPDATE sessions SET revoked_at = ?, revoked_reason = 'user_inactive' WHERE id = ?", now, session.id);
       return next();
     }
-    if (now - session.last_seen_at > 30_000) run(ctx.db, 'UPDATE sessions SET last_seen_at = ? WHERE id = ?', now, session.id);
+    if (now - session.last_seen_at > 30_000) await run(ctx.db, 'UPDATE sessions SET last_seen_at = ? WHERE id = ?', now, session.id);
     (req as any).auth = { session, user, actor: { id: user.id, role: user.role, ip: clientIp(req) }, via: bearer ? 'bearer' : 'cookie' } satisfies Auth;
     next();
   };
@@ -158,8 +158,8 @@ export function requireRecentAuth(ctx: Ctx, minutes = 15): RequestHandler {
 }
 
 export function rateLimit(ctx: Ctx, name: string, limit: number, windowMs: number, keyFn: (req: Request) => string): RequestHandler {
-  return (req, _res, next) => {
-    ctx.limiter.enforce(`${name}:${keyFn(req)}`, limit, windowMs);
+  return async (req, _res, next) => {
+    await ctx.limiter.enforce(`${name}:${keyFn(req)}`, limit, windowMs);
     next();
   };
 }

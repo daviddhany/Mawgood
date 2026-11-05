@@ -6,7 +6,9 @@ import { adminRoutes } from './admin.ts';
 import { authRoutes } from './auth.ts';
 import type { Ctx } from './context.ts';
 import { HttpError } from './context.ts';
+import { safeEqual } from './crypto.ts';
 import { csrfGuard, devCors, errorHandler, noStore, securityHeaders, sessionLoader } from './http.ts';
+import { runJobs } from './jobs.ts';
 import { meRoutes } from './me.ts';
 import { displayRoutes } from './qr.ts';
 import { scanRoutes } from './scan.ts';
@@ -29,11 +31,17 @@ export function createApp(ctx: Ctx): express.Express {
   api.use(sessionLoader(ctx));
   api.use(csrfGuard(ctx));
   // Generous global ceiling per client; tighter per-endpoint limits live in the routes.
-  api.use((req, _res, next) => {
-    ctx.limiter.enforce(`api:${req.ip}`, 600, 60_000);
+  api.use(async (req, _res, next) => {
+    await ctx.limiter.enforce(`api:${req.ip}`, 600, 60_000);
     next();
   });
   api.get('/health', (_req, res) => res.json({ ok: true }));
+  // Vercel Cron: daily housekeeping, authorised by the CRON_SECRET bearer token Vercel sends.
+  api.get('/cron/jobs', async (req, res) => {
+    const sent = String(req.headers.authorization ?? '');
+    if (!ctx.config.cronSecret || !safeEqual(sent, `Bearer ${ctx.config.cronSecret}`)) throw new HttpError(401, 'unauthenticated', 'Not allowed.');
+    res.json(await runJobs(ctx));
+  });
   api.use(authRoutes(ctx));
   api.use(displayRoutes(ctx));
   api.use(scanRoutes(ctx));

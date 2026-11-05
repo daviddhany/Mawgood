@@ -1,0 +1,6 @@
+mobile/
+tests/
+data/
+branding/
+.claude/
+*.log

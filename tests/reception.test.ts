@@ -14,7 +14,7 @@ before(async () => {
   sa = await loggedIn(h, h.users.superAdmin);
 });
 after(() => h.close());
-beforeEach(() => h.ctx.limiter.clear());
+beforeEach(async () => await h.ctx.limiter.clear());
 
 describe('reception accounts', () => {
   test('a Super Admin creates one for a branch; a branch is required', async () => {
@@ -24,7 +24,7 @@ describe('reception accounts', () => {
     const r = await sa.post('/api/admin/users', { role: 'reception', fullName: 'Front Desk', email: 'desk@example.com', branchId: h.branch.id });
     assert.equal(r.status, 201, JSON.stringify(r.body));
     receptionId = r.body.id;
-    const u = one(h.ctx.db, 'SELECT * FROM users WHERE id = ?', receptionId)!;
+    const u = (await one(h.ctx.db, 'SELECT * FROM users WHERE id = ?', receptionId))!;
     assert.equal(u.role, 'reception');
     assert.equal(u.employee_number, 'RCP-0001');
     // first sign-in sets its own password, then it is ready
@@ -46,7 +46,7 @@ describe('reception accounts', () => {
     assert.equal(d.status, 200, JSON.stringify(d.body));
     assert.match(d.body.svg, /^<svg/);
     assert.equal(d.body.branchName, 'Main Office');
-    const display = one(h.ctx.db, 'SELECT * FROM display_devices WHERE user_id = ?', receptionId)!;
+    const display = (await one(h.ctx.db, 'SELECT * FROM display_devices WHERE user_id = ?', receptionId))!;
     assert.equal(display.branch_id, h.branch.id);
     assert.equal(display.status, 'active');
     // reception screens are managed through the account, not listed with paired screens
@@ -55,11 +55,11 @@ describe('reception accounts', () => {
   });
 
   test('codes it shows work for employee scans', async () => {
-    const token = one(h.ctx.db, "SELECT q.id FROM qr_tokens q JOIN display_devices d ON d.id = q.display_id WHERE d.user_id = ? ORDER BY q.issued_at DESC", receptionId)!;
+    const token = (await one(h.ctx.db, "SELECT q.id FROM qr_tokens q JOIN display_devices d ON d.id = q.display_id WHERE d.user_id = ? ORDER BY q.issued_at DESC", receptionId))!;
     assert.ok(token);
     // rebuild the exact token the screen showed via a fresh issue from the same display
     const { issueToken } = await import('../server/qr.ts');
-    const qr = issueToken(h.ctx, one(h.ctx.db, 'SELECT * FROM display_devices WHERE user_id = ?', receptionId)!).token;
+    const qr = (await issueToken(h.ctx, (await one(h.ctx.db, 'SELECT * FROM display_devices WHERE user_id = ?', receptionId))!)).token;
     const emp = await loggedIn(h, h.users.emp);
     const s = await startScan(emp, qr);
     assert.equal(s.status, 200, JSON.stringify(s.body));
@@ -68,7 +68,7 @@ describe('reception accounts', () => {
   });
 
   test('a reception account cannot clock in, see attendance or use admin pages', async () => {
-    assert.equal((await reception.post('/api/scan/start', { qr: h.qr() })).status, 403);
+    assert.equal((await reception.post('/api/scan/start', { qr: await h.qr() })).status, 403);
     assert.equal((await reception.get('/api/me/status')).status, 403);
     assert.equal((await reception.get('/api/me/attendance')).status, 403);
     assert.equal((await reception.get('/api/admin/dashboard')).status, 403);
@@ -78,12 +78,12 @@ describe('reception accounts', () => {
   });
 
   test('reception sessions last 30 days; other sessions keep the normal limit', async () => {
-    const rs = one(h.ctx.db, 'SELECT expires_at, created_at FROM sessions WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC', receptionId)!;
+    const rs = (await one(h.ctx.db, 'SELECT expires_at, created_at FROM sessions WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC', receptionId))!;
     assert.equal(Math.round((rs.expires_at - rs.created_at) / 86400_000), 30);
   });
 
   test('it cannot sign in to the mobile app', async () => {
-    const u = one(h.ctx.db, 'SELECT email FROM users WHERE id = ?', receptionId)!;
+    const u = (await one(h.ctx.db, 'SELECT email FROM users WHERE id = ?', receptionId))!;
     const r = await fetch(h.base + '/api/auth/login', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-hadir-client': 'mobile' },

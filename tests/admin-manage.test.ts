@@ -12,14 +12,14 @@ before(async () => {
   admin = await loggedIn(h, h.users.admin);
 });
 after(() => h.close());
-beforeEach(() => h.ctx.limiter.clear());
+beforeEach(async () => await h.ctx.limiter.clear());
 
 describe('organisation managed by Admins', () => {
   test('an Admin can create a department with a code, a location and working hours', async () => {
     const d = await admin.post('/api/super/departments', { name: 'Operations', code: 'ops' });
     assert.equal(d.status, 201, JSON.stringify(d.body));
     ops = d.body.id;
-    assert.equal(one(h.ctx.db, 'SELECT code FROM departments WHERE id = ?', ops)!.code, 'OPS');
+    assert.equal((await one(h.ctx.db, 'SELECT code FROM departments WHERE id = ?', ops))!.code, 'OPS');
     const b = await admin.post('/api/super/branches', { name: 'Alexandria', code: 'ALX', timezone: 'Africa/Cairo' });
     assert.equal(b.status, 201);
     const s = await admin.post('/api/super/schedules', { name: 'Early 08-16', graceMinutes: 5, segments: [{ weekday: 1, start: '08:00', end: '16:00' }] });
@@ -27,6 +27,8 @@ describe('organisation managed by Admins', () => {
     const org = await admin.get('/api/super/org');
     assert.equal(org.status, 200);
     assert.deepEqual(org.body.displays, [], 'kiosk screens are Super Admin only');
+    const early = org.body.schedules.find((x: any) => x.name === 'Early 08-16');
+    assert.deepEqual(early.segments, [{ weekday: 1, start_time: '08:00', end_time: '16:00' }]);
   });
 
   test('an Admin can mark a range of days as holidays, and they are not absences', async () => {
@@ -44,7 +46,7 @@ describe('organisation managed by Admins', () => {
     assert.ok(att.body.days.every((d: any) => d.status === 'holiday'));
     assert.equal(att.body.summary.absentDays, 0);
     // removing one day works too
-    const hid = one(h.ctx.db, "SELECT id FROM holidays WHERE date = '2026-10-29'")!.id;
+    const hid = (await one(h.ctx.db, "SELECT id FROM holidays WHERE date = '2026-10-29'"))!.id;
     assert.equal((await admin.req('DELETE', `/api/super/holidays/${hid}`)).status, 200);
   });
 
@@ -70,13 +72,13 @@ describe('generated employee numbers', () => {
     const a = await admin.post('/api/admin/users', { fullName: 'A One', email: 'a1@example.com', departmentId: ops });
     const b = await admin.post('/api/admin/users', { fullName: 'B Two', email: 'b2@example.com', departmentId: ops });
     const c = await admin.post('/api/admin/users', { fullName: 'C Three', email: 'c3@example.com' });
-    const num = (id: string) => one(h.ctx.db, 'SELECT employee_number FROM users WHERE id = ?', id)!.employee_number;
-    assert.equal(num(a.body.id), 'OPS-0001');
-    assert.equal(num(b.body.id), 'OPS-0002');
-    assert.equal(num(c.body.id), 'EMP-0001');
+    const num = async (id: string) => (await one(h.ctx.db, 'SELECT employee_number FROM users WHERE id = ?', id))!.employee_number;
+    assert.equal(await num(a.body.id), 'OPS-0001');
+    assert.equal(await num(b.body.id), 'OPS-0002');
+    assert.equal(await num(c.body.id), 'EMP-0001');
     // a typed number is kept as-is
     const d = await admin.post('/api/admin/users', { fullName: 'D Four', email: 'd4@example.com', employeeNumber: 'CUSTOM-7', departmentId: ops });
-    assert.equal(num(d.body.id), 'CUSTOM-7');
+    assert.equal(await num(d.body.id), 'CUSTOM-7');
   });
 });
 
@@ -101,7 +103,7 @@ describe('Admins managing employee accounts', () => {
       assert.equal((await admin.post(`/api/admin/users/${u.id}/delete`, { reason: 'Trying to remove' })).status, 403);
     }
     assert.equal((await admin.post(`/api/admin/users/${h.users.superAdmin.id}/delete`, { reason: 'Hidden account' })).status, 404);
-    assert.ok(one(h.ctx.db, "SELECT 1 FROM audit_log WHERE action = 'user.manage_denied' AND actor_id = ?", h.users.admin.id));
+    assert.ok(await one(h.ctx.db, "SELECT 1 FROM audit_log WHERE action = 'user.manage_denied' AND actor_id = ?", h.users.admin.id));
   });
 
   test('deleting an employee without history removes the account', async () => {
@@ -109,8 +111,8 @@ describe('Admins managing employee accounts', () => {
     const r = await admin.post(`/api/admin/users/${created.body.id}/delete`, { reason: 'Created by mistake' });
     assert.equal(r.status, 200);
     assert.equal(r.body.result, 'deleted');
-    assert.equal(one(h.ctx.db, 'SELECT 1 FROM users WHERE id = ?', created.body.id), undefined);
-    const log = one(h.ctx.db, "SELECT details FROM audit_log WHERE action = 'user.deleted' AND target_id = ?", created.body.id)!;
+    assert.equal(await one(h.ctx.db, 'SELECT 1 FROM users WHERE id = ?', created.body.id), undefined);
+    const log = (await one(h.ctx.db, "SELECT details FROM audit_log WHERE action = 'user.deleted' AND target_id = ?", created.body.id))!;
     assert.equal(JSON.parse(log.details).email, 'temp@example.com');
   });
 
@@ -122,8 +124,8 @@ describe('Admins managing employee accounts', () => {
     await admin.post('/api/auth/reauth', { password: PASSWORD });
     const r = await admin.post(`/api/admin/users/${h.users.night.id}/delete`, { reason: 'Left the company' });
     assert.equal(r.body.result, 'deactivated');
-    assert.equal(one(h.ctx.db, 'SELECT status FROM users WHERE id = ?', h.users.night.id)!.status, 'deactivated');
-    assert.ok(one(h.ctx.db, 'SELECT 1 FROM attendance_events WHERE user_id = ?', h.users.night.id));
+    assert.equal((await one(h.ctx.db, 'SELECT status FROM users WHERE id = ?', h.users.night.id))!.status, 'deactivated');
+    assert.ok(await one(h.ctx.db, 'SELECT 1 FROM attendance_events WHERE user_id = ?', h.users.night.id));
     assert.equal((await c.get('/api/me')).status, 401);
   });
 });

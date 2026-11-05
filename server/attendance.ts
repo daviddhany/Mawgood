@@ -38,20 +38,25 @@ export type NextEvent = {
 
 export const DEFAULT_MAX_SHIFT_HOURS = 16;
 
-export function userTimeZone(ctx: Ctx, user: Row, settings: Settings): string {
+export async function userTimeZone(ctx: Ctx, user: Row, settings: Settings): Promise<string> {
   if (user.branch_id) {
-    const b = one(ctx.db, 'SELECT timezone FROM branches WHERE id = ?', user.branch_id);
+    const b = await one(ctx.db, 'SELECT timezone FROM branches WHERE id = ?', user.branch_id);
     if (b) return b.timezone;
   }
   return settings.org_timezone;
 }
 
-export function isHoliday(ctx: Ctx, date: string, branchId: string | null): boolean {
-  return !!one(ctx.db, "SELECT 1 FROM holidays WHERE date = ? AND (branch_id IS NULL OR branch_id = IFNULL(?, ''))", date, branchId);
+export async function isHoliday(ctx: Ctx, date: string, branchId: string | null): Promise<boolean> {
+  return !!await one(ctx.db, "SELECT 1 FROM holidays WHERE date = ? AND (branch_id IS NULL OR branch_id = COALESCE(?, ''))", date, branchId);
 }
 
-export function segmentsForDate(ctx: Ctx, schedule: Row, segments: Row[], date: string, tz: string, branchId: string | null): Candidate[] {
-  if (isHoliday(ctx, date, branchId)) return [];
+export async function segmentsForDate(ctx: Ctx, schedule: Row, segments: Row[], date: string, tz: string, branchId: string | null): Promise<Candidate[]> {
+  if (await isHoliday(ctx, date, branchId)) return [];
+  return segmentsOn(schedule, segments, date, tz);
+}
+
+/** Scheduled segments for one (non-holiday) date. Pure, so reports can check holidays in bulk. */
+export function segmentsOn(schedule: Row, segments: Row[], date: string, tz: string): Candidate[] {
   const wd = weekdayOf(date);
   return segments
     .filter((s) => s.weekday === wd)
@@ -63,35 +68,34 @@ export function segmentsForDate(ctx: Ctx, schedule: Row, segments: Row[], date: 
     .sort((a, b) => a.startAt - b.startAt);
 }
 
-export function loadSchedule(ctx: Ctx, scheduleId: string | null): { schedule: Row; segments: Row[] } | null {
+export async function loadSchedule(ctx: Ctx, scheduleId: string | null): Promise<{ schedule: Row; segments: Row[] } | null> {
   if (!scheduleId) return null;
-  const schedule = one(ctx.db, 'SELECT * FROM schedules WHERE id = ?', scheduleId);
+  const schedule = await one(ctx.db, 'SELECT * FROM schedules WHERE id = ?', scheduleId);
   if (!schedule) return null;
-  return { schedule, segments: all(ctx.db, 'SELECT * FROM schedule_segments WHERE schedule_id = ?', scheduleId) };
+  return { schedule, segments: await all(ctx.db, 'SELECT * FROM schedule_segments WHERE schedule_id = ?', scheduleId) };
 }
 
-export function matchClockIn(ctx: Ctx, user: Row, branchId: string, tz: string, t: number): Candidate | null {
-  const loaded = loadSchedule(ctx, user.schedule_id);
+export async function matchClockIn(ctx: Ctx, user: Row, branchId: string, tz: string, t: number): Promise<Candidate | null> {
+  const loaded = await loadSchedule(ctx, user.schedule_id);
   if (!loaded) return null;
   const { schedule, segments } = loaded;
   const today = localDate(t, tz);
   const early = schedule.early_clock_in_minutes * 60_000;
-  const candidates = [addDays(today, -1), today, addDays(today, 1)]
-    .flatMap((d) => segmentsForDate(ctx, schedule, segments, d, tz, branchId))
-    .filter((c) => t >= c.startAt - early && t <= c.endAt);
+  const perDay = await Promise.all([addDays(today, -1), today, addDays(today, 1)].map((d) => segmentsForDate(ctx, schedule, segments, d, tz, branchId)));
+  const candidates = perDay.flat().filter((c) => t >= c.startAt - early && t <= c.endAt);
   return candidates[0] ?? null;
 }
 
-export function closeStaleShifts(ctx: Ctx, userId: string | null): number {
+export async function closeStaleShifts(ctx: Ctx, userId: string | null): Promise<number> {
   const now = ctx.now();
   const open = userId
-    ? all(ctx.db, "SELECT s.*, sc.max_shift_hours FROM shifts s LEFT JOIN schedules sc ON sc.id = s.schedule_id WHERE s.status = 'open' AND s.user_id = ?", userId)
-    : all(ctx.db, "SELECT s.*, sc.max_shift_hours FROM shifts s LEFT JOIN schedules sc ON sc.id = s.schedule_id WHERE s.status = 'open'");
+    ? await all(ctx.db, "SELECT s.*, sc.max_shift_hours FROM shifts s LEFT JOIN schedules sc ON sc.id = s.schedule_id WHERE s.status = 'open' AND s.user_id = ?", userId)
+    : await all(ctx.db, "SELECT s.*, sc.max_shift_hours FROM shifts s LEFT JOIN schedules sc ON sc.id = s.schedule_id WHERE s.status = 'open'");
   let closed = 0;
   for (const s of open) {
     const maxMs = (s.max_shift_hours ?? DEFAULT_MAX_SHIFT_HOURS) * 3600_000;
     if (s.clock_in_at !== null && now - s.clock_in_at > maxMs) {
-      run(ctx.db, "UPDATE shifts SET status = 'missed_clock_out', updated_at = ? WHERE id = ? AND status = 'open'", now, s.id);
+      await run(ctx.db, "UPDATE shifts SET status = 'missed_clock_out', updated_at = ? WHERE id = ? AND status = 'open'", now, s.id);
       closed++;
     }
   }
@@ -99,10 +103,10 @@ export function closeStaleShifts(ctx: Ctx, userId: string | null): number {
 }
 
 /** Decides what the next scan means for this employee, or throws a user-facing rejection. */
-export function resolveNextEvent(ctx: Ctx, user: Row, branchId: string, tz: string, settings: Settings): NextEvent {
+export async function resolveNextEvent(ctx: Ctx, user: Row, branchId: string, tz: string, settings: Settings): Promise<NextEvent> {
   const now = ctx.now();
-  closeStaleShifts(ctx, user.id);
-  const last = one(
+  await closeStaleShifts(ctx, user.id);
+  const last = await one(
     ctx.db,
     "SELECT event_type, server_time FROM attendance_events WHERE user_id = ? AND verification_status != 'rejected' ORDER BY server_time DESC LIMIT 1",
     user.id,
@@ -114,10 +118,10 @@ export function resolveNextEvent(ctx: Ctx, user: Row, branchId: string, tz: stri
       nextAllowedAt: last.server_time + settings.min_event_interval_minutes * 60_000,
     });
   }
-  const openShift = one(ctx.db, "SELECT * FROM shifts WHERE user_id = ? AND status = 'open'", user.id) ?? null;
+  const openShift = await one(ctx.db, "SELECT * FROM shifts WHERE user_id = ? AND status = 'open'", user.id) ?? null;
   if (openShift) return { type: 'clock_out', openShift, candidate: null, outsideSchedule: false };
 
-  const candidate = matchClockIn(ctx, user, branchId, tz, now);
+  const candidate = await matchClockIn(ctx, user, branchId, tz, now);
   const outsideSchedule = !!user.schedule_id && !candidate;
   if (outsideSchedule && settings.outside_schedule_policy === 'reject') {
     throw new HttpError(422, 'outside_schedule', 'You are not scheduled to work now. Ask an Admin if this is wrong.');
@@ -139,7 +143,7 @@ export type RecordInput = {
 };
 
 /** Must be called inside a transaction. Returns the new event id. */
-export function recordEvent(ctx: Ctx, input: RecordInput): { eventId: string; shiftId: string; serverTime: number } {
+export async function recordEvent(ctx: Ctx, input: RecordInput): Promise<{ eventId: string; shiftId: string; serverTime: number }> {
   const now = ctx.now();
   const eventId = newId();
   let shiftId: string;
@@ -148,9 +152,9 @@ export function recordEvent(ctx: Ctx, input: RecordInput): { eventId: string; sh
     const c = input.next.candidate;
     let late = 0;
     if (c) {
-      const sched = one(ctx.db, 'SELECT grace_minutes FROM schedules WHERE id = ?', c.scheduleId);
+      const sched = await one(ctx.db, 'SELECT grace_minutes FROM schedules WHERE id = ?', c.scheduleId);
       const grace = (sched?.grace_minutes ?? 0) * 60_000;
-      const priorOnSegment = one(
+      const priorOnSegment = await one(
         ctx.db,
         "SELECT 1 FROM shifts WHERE user_id = ? AND segment_start_at = ? AND status != 'void'",
         input.user.id,
@@ -158,7 +162,7 @@ export function recordEvent(ctx: Ctx, input: RecordInput): { eventId: string; sh
       );
       if (!priorOnSegment && now > c.startAt + grace) late = Math.floor((now - c.startAt) / 60_000);
     }
-    run(
+    await run(
       ctx.db,
       `INSERT INTO shifts (id, user_id, branch_id, work_date, schedule_id, segment_start_at, segment_end_at, outside_schedule,
         clock_in_event_id, clock_in_at, effective_in_at, status, late_minutes, created_at, updated_at)
@@ -183,11 +187,11 @@ export function recordEvent(ctx: Ctx, input: RecordInput): { eventId: string; sh
     shiftId = shift.id;
     let early = 0;
     if (shift.segment_end_at) {
-      const sched = one(ctx.db, 'SELECT grace_minutes FROM schedules WHERE id = ?', shift.schedule_id);
+      const sched = await one(ctx.db, 'SELECT grace_minutes FROM schedules WHERE id = ?', shift.schedule_id);
       const grace = (sched?.grace_minutes ?? 0) * 60_000;
       if (now < shift.segment_end_at - grace) early = Math.floor((shift.segment_end_at - now) / 60_000);
     }
-    const res = run(
+    const res = await run(
       ctx.db,
       `UPDATE shifts SET clock_out_event_id = ?, clock_out_at = ?, effective_out_at = ?, status = 'closed',
         early_leave_minutes = ?, updated_at = ? WHERE id = ? AND status = 'open'`,
@@ -200,7 +204,7 @@ export function recordEvent(ctx: Ctx, input: RecordInput): { eventId: string; sh
     );
     if (Number(res.changes) !== 1) throw new HttpError(409, 'state_changed', 'Your attendance changed during this scan. Please scan again.');
   }
-  run(
+  await run(
     ctx.db,
     `INSERT INTO attendance_events (id, user_id, shift_id, branch_id, scan_session_id, event_type, server_time, verification_status,
       risk_flags, selfie_id, exception_category, exception_note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { audit, SYSTEM } from './audit.ts';
 import type { Ctx } from './context.ts';
 import { HttpError } from './context.ts';
@@ -53,33 +51,23 @@ export function inspectJpeg(buf: Buffer): JpegInfo {
   return { width, height, stripped: out };
 }
 
-function filePath(ctx: Ctx, storageKey: string): string {
-  if (!/^[a-f0-9-]{36}$/.test(storageKey)) throw new Error('bad storage key');
-  return path.join(ctx.config.selfieDir, storageKey.slice(0, 2), `${storageKey}.bin`);
-}
-
 /** Encrypts with AES-256-GCM; the selfie id is bound as associated data so files cannot be swapped. */
-export function writeSelfieFile(ctx: Ctx, selfieId: string, storageKey: string, jpeg: Buffer): void {
-  const p = filePath(ctx, storageKey);
-  fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(p, encrypt(ctx.config.selfieKey, jpeg, `selfie:${selfieId}`), { mode: 0o600, flag: 'wx' });
+export async function writeSelfieFile(ctx: Ctx, selfieId: string, storageKey: string, jpeg: Buffer): Promise<void> {
+  await ctx.files.put(storageKey, encrypt(ctx.config.selfieKey, jpeg, `selfie:${selfieId}`));
 }
 
-export function readSelfie(ctx: Ctx, selfieId: string): Buffer {
-  const row = one(ctx.db, 'SELECT * FROM selfies WHERE id = ?', selfieId);
+export async function readSelfie(ctx: Ctx, selfieId: string): Promise<Buffer> {
+  const row = await one(ctx.db, 'SELECT * FROM selfies WHERE id = ?', selfieId);
   if (!row || row.deleted_at) throw new HttpError(404, 'selfie_unavailable', 'This photo is no longer available.');
-  const blob = fs.readFileSync(filePath(ctx, row.storage_key));
+  const blob = await ctx.files.get(row.storage_key);
+  if (!blob) throw new HttpError(404, 'selfie_unavailable', 'This photo is no longer available.');
   const jpeg = decrypt(ctx.config.selfieKey, blob, `selfie:${selfieId}`);
   if (sha256(jpeg) !== row.sha256) throw new HttpError(500, 'selfie_integrity', 'Photo integrity check failed.');
   return jpeg;
 }
 
-export function removeSelfieFile(ctx: Ctx, storageKey: string): void {
-  try {
-    fs.unlinkSync(filePath(ctx, storageKey));
-  } catch (e: any) {
-    if (e?.code !== 'ENOENT') throw e;
-  }
+export async function removeSelfieFile(ctx: Ctx, storageKey: string): Promise<void> {
+  await ctx.files.del(storageKey);
 }
 
 export function prepareSelfie(jpeg: Buffer) {
@@ -88,14 +76,14 @@ export function prepareSelfie(jpeg: Buffer) {
 }
 
 /** Deletes selfie images older than the retention period, except those on legal hold. */
-export function runRetention(ctx: Ctx): { deleted: number } {
-  const days = getSettings(ctx).selfie_retention_days;
+export async function runRetention(ctx: Ctx): Promise<{ deleted: number }> {
+  const days = (await getSettings(ctx)).selfie_retention_days;
   const cutoff = ctx.now() - days * 86400_000;
-  const due = all(ctx.db, 'SELECT id, storage_key FROM selfies WHERE deleted_at IS NULL AND legal_hold = 0 AND created_at < ?', cutoff);
+  const due = await all(ctx.db, 'SELECT id, storage_key FROM selfies WHERE deleted_at IS NULL AND legal_hold = 0 AND created_at < ?', cutoff);
   for (const s of due) {
-    removeSelfieFile(ctx, s.storage_key);
-    run(ctx.db, "UPDATE selfies SET deleted_at = ?, deleted_reason = 'retention_expired' WHERE id = ?", ctx.now(), s.id);
+    await removeSelfieFile(ctx, s.storage_key);
+    await run(ctx.db, "UPDATE selfies SET deleted_at = ?, deleted_reason = 'retention_expired' WHERE id = ?", ctx.now(), s.id);
   }
-  if (due.length) audit(ctx, SYSTEM, 'selfie.retention_deleted', { type: 'selfie', id: null }, { count: due.length, retentionDays: days });
+  if (due.length) await audit(ctx, SYSTEM, 'selfie.retention_deleted', { type: 'selfie', id: null }, { count: due.length, retentionDays: days });
   return { deleted: due.length };
 }

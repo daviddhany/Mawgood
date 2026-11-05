@@ -19,10 +19,10 @@ before(async () => {
   reviewer = await loggedIn(h, h.users.reviewer);
   superAdmin = await loggedIn(h, h.users.superAdmin);
   await clock(h, emp);
-  selfieId = one(h.ctx.db, 'SELECT id FROM selfies WHERE user_id = ?', h.users.emp.id)!.id;
+  selfieId = (await one(h.ctx.db, 'SELECT id FROM selfies WHERE user_id = ?', h.users.emp.id))!.id;
 });
 after(() => h.close());
-beforeEach(() => h.ctx.limiter.clear());
+beforeEach(async () => await h.ctx.limiter.clear());
 
 describe('employee isolation', () => {
   test('employees cannot use admin or super admin APIs', async () => {
@@ -38,7 +38,7 @@ describe('employee isolation', () => {
     assert.equal(r.buf, undefined);
     const role = await emp2.req('PATCH', `/api/super/users/${h.users.emp2.id}`, { role: 'admin' });
     assert.equal(role.status, 403);
-    assert.equal(one(h.ctx.db, 'SELECT role FROM users WHERE id = ?', h.users.emp2.id)!.role, 'employee');
+    assert.equal((await one(h.ctx.db, 'SELECT role FROM users WHERE id = ?', h.users.emp2.id))!.role, 'employee');
   });
 
   test("employee endpoints only ever return the caller's own data", async () => {
@@ -52,7 +52,7 @@ describe('employee isolation', () => {
   });
 
   test("an exception request cannot reference another employee's shift", async () => {
-    const shiftId = one(h.ctx.db, 'SELECT id FROM shifts WHERE user_id = ?', h.users.emp.id)!.id;
+    const shiftId = (await one(h.ctx.db, 'SELECT id FROM shifts WHERE user_id = ?', h.users.emp.id))!.id;
     const r = await emp2.post('/api/me/exceptions', { category: 'wrong_time', message: 'Please fix this', shiftId });
     assert.equal(r.status, 404);
   });
@@ -82,12 +82,12 @@ describe('admin permissions', () => {
   test('only authorized reviewers can open selfies, and every view is audited', async () => {
     const denied = await admin.get(`/api/admin/selfies/${selfieId}`);
     assert.equal(denied.status, 403);
-    assert.ok(one(h.ctx.db, "SELECT 1 FROM audit_log WHERE action = 'selfie.view_denied' AND actor_id = ?", h.users.admin.id));
+    assert.ok(await one(h.ctx.db, "SELECT 1 FROM audit_log WHERE action = 'selfie.view_denied' AND actor_id = ?", h.users.admin.id));
     const ok = await reviewer.get(`/api/admin/selfies/${selfieId}`);
     assert.equal(ok.status, 200);
     assert.equal(ok.headers.get('content-type'), 'image/jpeg');
     assert.match(ok.headers.get('cache-control') ?? '', /no-store/);
-    const log = one(h.ctx.db, "SELECT * FROM audit_log WHERE action = 'selfie.viewed' AND actor_id = ? AND target_id = ?", h.users.reviewer.id, selfieId);
+    const log = await one(h.ctx.db, "SELECT * FROM audit_log WHERE action = 'selfie.viewed' AND actor_id = ? AND target_id = ?", h.users.reviewer.id, selfieId);
     assert.ok(log);
     // non-reviewer admins don't even receive selfie ids
     const ev = await admin.get(`/api/admin/users/${h.users.emp.id}/events`);
@@ -103,7 +103,7 @@ describe('admin permissions', () => {
     assert.equal(view.status, 404);
     const list = await admin.get('/api/admin/users');
     assert.ok(list.body.users.every((u: any) => u.role !== 'super_admin'));
-    assert.equal(one(h.ctx.db, 'SELECT role FROM users WHERE id = ?', h.users.admin.id)!.role, 'admin');
+    assert.equal((await one(h.ctx.db, 'SELECT role FROM users WHERE id = ?', h.users.admin.id))!.role, 'admin');
   });
 
   test('super admins need a recent password confirmation for sensitive changes', async () => {
@@ -117,7 +117,7 @@ describe('admin permissions', () => {
     assert.ok(ok.body.temporaryPassword.length >= 16);
     // the new account must change the temporary password before doing anything else
     const c = new Client(h.base);
-    await c.login(one(h.ctx.db, 'SELECT * FROM users WHERE id = ?', ok.body.id)!, ok.body.temporaryPassword);
+    await c.login((await one(h.ctx.db, 'SELECT * FROM users WHERE id = ?', ok.body.id))!, ok.body.temporaryPassword);
     const blocked = await c.get('/api/admin/dashboard');
     assert.equal(blocked.body.error.code, 'gate_password_change');
   });

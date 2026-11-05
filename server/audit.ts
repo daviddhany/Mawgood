@@ -6,14 +6,14 @@ export type Actor = { id: string | null; role: string | null; ip?: string | null
 
 export const SYSTEM: Actor = { id: null, role: 'system' };
 
-export function audit(
+export async function audit(
   ctx: Ctx,
   actor: Actor,
   action: string,
   target?: { type: string; id: string | null },
   details: Record<string, unknown> = {},
-): void {
-  run(
+): Promise<void> {
+  await run(
     ctx.db,
     'INSERT INTO audit_log (at, actor_id, actor_role, action, target_type, target_id, details, ip) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     ctx.now(),
@@ -37,23 +37,23 @@ export type AlertType =
   | 'repeated_failed_mfa';
 
 /** Raises a security alert, de-duplicated per user+type while one is still open in the last hour. */
-export function raiseAlert(
+export async function raiseAlert(
   ctx: Ctx,
   type: AlertType,
   severity: 'low' | 'medium' | 'high',
   userId: string | null,
   details: Record<string, unknown> = {},
   branchId: string | null = null,
-): void {
-  const existing = one(
+): Promise<void> {
+  const existing = await one(
     ctx.db,
-    "SELECT id FROM security_alerts WHERE type = ? AND IFNULL(user_id, '') = IFNULL(?, '') AND status = 'open' AND created_at > ?",
+    "SELECT id FROM security_alerts WHERE type = ? AND COALESCE(user_id, '') = COALESCE(?, '') AND status = 'open' AND created_at > ?",
     type,
     userId,
     ctx.now() - 3600_000,
   );
   if (existing) return;
-  run(
+  await run(
     ctx.db,
     'INSERT INTO security_alerts (id, type, severity, user_id, branch_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     newId(),
@@ -64,5 +64,5 @@ export function raiseAlert(
     JSON.stringify(details),
     ctx.now(),
   );
-  audit(ctx, { id: null, role: 'system' }, 'security.alert_raised', { type: 'user', id: userId }, { alert: type, ...details });
+  await audit(ctx, { id: null, role: 'system' }, 'security.alert_raised', { type: 'user', id: userId }, { alert: type, ...details });
 }

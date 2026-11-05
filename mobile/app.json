@@ -10,7 +10,8 @@
       "supportsTablet": false,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
-      }
+      },
+      "bundleIdentifier": "com.daviddhany.hadir"
     },
     "android": {
       "adaptiveIcon": {
@@ -22,7 +23,9 @@
       "predictiveBackGestureEnabled": false,
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO"
-      ]
+      ],
+      "package": "com.daviddhany.hadir",
+      "versionCode": 1
     },
     "web": {
       "favicon": "./assets/favicon.png"

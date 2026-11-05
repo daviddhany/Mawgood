@@ -8,8 +8,15 @@ export type Config = {
   secureCookies: boolean;
   trustProxy: string | boolean | number;
   dataDir: string;
-  dbFile: string;
+  /** Postgres connection string (Neon on Vercel). Empty -> PGlite in pgliteDir (local development). */
+  databaseUrl: string;
+  pgliteDir: string;
+  /** 'blob' = private Vercel Blob store (production); 'fs' = local folder (development and tests). */
+  selfieStorage: 'blob' | 'fs';
   selfieDir: string;
+  /** Vercel Cron calls the jobs route with this as a Bearer token. */
+  cronSecret: string;
+  onVercel: boolean;
   qrSigningKey: Buffer;
   selfieKey: Buffer;
   fieldKey: Buffer;
@@ -34,7 +41,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const port = Number(env.PORT ?? 3000);
   const host = env.HOST ?? (nodeEnv === 'production' ? '0.0.0.0' : '127.0.0.1');
   const tls = Boolean(env.TLS_CERT_FILE && env.TLS_KEY_FILE);
-  const appOrigin = (env.APP_ORIGIN ?? `${tls ? 'https' : 'http'}://localhost:${port}`).replace(/\/$/, '');
+  // On Vercel, default to the project's production domain (set APP_ORIGIN for a custom domain).
+  const vercelOrigin = env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${env.VERCEL_PROJECT_PRODUCTION_URL}` : undefined;
+  const appOrigin = (env.APP_ORIGIN ?? vercelOrigin ?? `${tls ? 'https' : 'http'}://localhost:${port}`).replace(/\/$/, '');
   if (nodeEnv === 'production' && !appOrigin.startsWith('https://')) {
     throw new ConfigError('APP_ORIGIN must use https:// in production (camera access and secure cookies require HTTPS)');
   }
@@ -52,7 +61,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (devCorsOrigins.length && nodeEnv === 'production') {
     throw new ConfigError('DEV_CORS_ORIGINS is for development only and must not be set in production');
   }
-  let trustProxy: Config['trustProxy'] = false;
+  const onVercel = !!env.VERCEL;
+  // Vercel's Neon integration sets DATABASE_URL (and POSTGRES_URL on older setups).
+  const databaseUrl = env.DATABASE_URL ?? env.POSTGRES_URL ?? '';
+  const selfieStorage: Config['selfieStorage'] = env.BLOB_STORE_ID || env.BLOB_READ_WRITE_TOKEN ? 'blob' : 'fs';
+  if (onVercel) {
+    // Serverless disks are temporary: without these, data would silently disappear.
+    if (!databaseUrl) throw new ConfigError('DATABASE_URL is required on Vercel. Add a Neon Postgres database in the project Storage tab.');
+    if (selfieStorage !== 'blob') throw new ConfigError('A private Vercel Blob store is required on Vercel. Add one in the project Storage tab.');
+    if (!env.CRON_SECRET || env.CRON_SECRET.length < 32) throw new ConfigError('CRON_SECRET (at least 32 characters) is required on Vercel.');
+  }
+  let trustProxy: Config['trustProxy'] = onVercel ? true : false;
   if (env.TRUST_PROXY) {
     trustProxy = /^\d+$/.test(env.TRUST_PROXY) ? Number(env.TRUST_PROXY) : env.TRUST_PROXY === 'true' ? true : env.TRUST_PROXY;
   }
@@ -64,7 +83,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     secureCookies: appOrigin.startsWith('https://'),
     trustProxy,
     dataDir,
-    dbFile: env.DB_FILE ? path.resolve(env.DB_FILE) : path.join(dataDir, 'hadir.db'),
+    databaseUrl,
+    pgliteDir: env.PGLITE_DIR ? path.resolve(env.PGLITE_DIR) : path.join(dataDir, 'pg'),
+    selfieStorage,
+    cronSecret: env.CRON_SECRET ?? '',
+    onVercel,
     selfieDir: env.SELFIE_DIR ? path.resolve(env.SELFIE_DIR) : path.join(dataDir, 'selfies'),
     qrSigningKey,
     selfieKey,
