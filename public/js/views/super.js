@@ -145,7 +145,7 @@ export async function org() {
   const root = h('div', { class: 'stack' });
   const render = async () => {
     const data = await get('/super/org');
-    mount(root, h('h1', null, t('nav.org')), branchesSection(data, render), state.me.user.role === 'super_admin' ? displaysSection(data, render) : null, schedulesSection(data, render), departmentsSection(data, render), holidaysSection(data, render));
+    mount(root, h('h1', null, t('nav.org')), branchesSection(data, render), schedulesSection(data, render), departmentsSection(data, render), holidaysSection(data, render));
   };
   await render();
   return root;
@@ -191,36 +191,6 @@ function branchesSection(data, rerender) {
       ],
       data.branches,
     ),
-  );
-}
-
-function displaysSection(data, rerender) {
-  const add = () =>
-    formModal(
-      t('display.add'),
-      [
-        { name: 'branchId', label: t('people.branch'), type: 'select', required: true, options: data.branches.filter((b) => b.active).map((b) => ({ value: b.id, label: b.name })) },
-        { name: 'name', label: t('display.name'), required: true, hint: t('display.nameHint') },
-      ],
-      async (v) => {
-        const res = await post(`/super/branches/${v.branchId}/displays`, { name: v.name });
-        modal(t('display.pairTitle'), h('div', { class: 'stack' }, h('p', null, t('display.pairIntro', { url: `${location.origin}/display` })), h('code', { class: 'secret pairing' }, res.pairingCode), h('p', { class: 'small muted' }, t('display.pairExpires', { time: fmtDateTime(res.expiresAt) }))), [(close) => h('button', { class: 'btn btn-primary', onclick: () => { close(); rerender(); } }, t('common.done'))]);
-      },
-      t('display.add'),
-    );
-  return section(
-    t('display.title'),
-    h('button', { class: 'btn btn-primary btn-small', onclick: add }, t('display.add')),
-    h('div', null, h('p', { class: 'small muted' }, t('display.intro')), table(
-      [
-        { label: t('display.name'), render: (d) => d.name },
-        { label: t('people.branch'), render: (d) => d.branch_name },
-        { label: t('people.status'), render: (d) => statusBadge(d.status === 'active' ? 'active' : 'pending') },
-        { label: t('display.lastSeen'), render: (d) => fmtDateTime(d.last_seen_at) },
-        { label: '', render: (d) => h('button', { class: 'btn btn-small btn-ghost', onclick: async () => { await post(`/super/displays/${d.id}/revoke`); rerender(); } }, t('display.revoke')) },
-      ],
-      data.displays,
-    )),
   );
 }
 
@@ -349,7 +319,9 @@ const SETTING_FIELDS = [
   ['outside_schedule_policy', ['allow', 'flag', 'reject']],
   ['allow_selfie_exceptions', 'bool'],
   ['selfie_retention_days', 'number'],
-  ['device_policy', ['off', 'flag']],
+  ['device_binding', ['required', 'optional', 'off']],
+  ['device_policy', ['enforce', 'flag', 'off']],
+  ['single_session', 'bool'],
   ['require_mfa_for_admins', 'bool'],
   ['session_idle_minutes', 'number'],
   ['session_absolute_hours', 'number'],

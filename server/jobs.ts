@@ -21,6 +21,7 @@ export async function runJobs(ctx: Ctx): Promise<{ missedClockOuts: number; self
     now,
     now - 90 * 86400_000,
   );
+  await run(ctx.db, 'DELETE FROM device_challenges WHERE expires_at < ?', now - 86400_000);
   await ctx.limiter.sweep();
   const { deleted } = await runRetention(ctx);
   if (missedClockOuts) await audit(ctx, SYSTEM, 'jobs.missed_clock_outs', { type: 'shift', id: null }, { count: missedClockOuts });

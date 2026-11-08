@@ -1,11 +1,10 @@
 import { Router, type Request } from 'express';
 import QRCode from 'qrcode';
-import { audit, type Actor } from './audit.ts';
 import type { Ctx } from './context.ts';
 import { HttpError } from './context.ts';
 import { hmac, newId, randomToken, safeEqual, sha256 } from './crypto.ts';
 import { one, run, type Row } from './db.ts';
-import { clientIp, cookieNames, cookies, gateState, maybeAuth, noStore, rateLimit, setCookie, str } from './http.ts';
+import { gateState, maybeAuth, noStore } from './http.ts';
 import { getSettings } from './settings.ts';
 
 /**
@@ -96,34 +95,8 @@ export async function consumeQr(ctx: Ctx, tokenId: string): Promise<boolean> {
   return Number(r.changes) === 1;
 }
 
-export function normalizePairingCode(code: string): string {
-  return code.toUpperCase().replace(/[^A-Z0-9]/g, '');
-}
-
-export async function createDisplayPairing(ctx: Ctx, branchId: string, name: string, actor: Actor): Promise<{ id: string; pairingCode: string; expiresAt: number }> {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const bytes = Buffer.from(randomToken(10), 'base64url');
-  let code = '';
-  for (let i = 0; i < 10; i++) code += alphabet[bytes[i] % alphabet.length];
-  const id = newId();
-  const expiresAt = ctx.now() + 15 * 60_000;
-  await run(
-    ctx.db,
-    "INSERT INTO display_devices (id, branch_id, name, pairing_code_hash, pairing_expires_at, status, created_by, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
-    id,
-    branchId,
-    name,
-    sha256(code),
-    expiresAt,
-    actor.id ?? actor.role ?? 'system',
-    ctx.now(),
-  );
-  await audit(ctx, actor, 'display.pairing_created', { type: 'display', id }, { branchId, name });
-  return { id, pairingCode: `${code.slice(0, 5)}-${code.slice(5)}`, expiresAt };
-}
-
 /**
- * A signed-in reception account shows its own branch's codes without a pairing code. It gets one
+ * The QR screen is a signed-in reception account showing its own branch's codes. It gets one
  * display record (created on first use, kept in step with the account's branch), so every issued
  * code stays traceable to that account.
  */
@@ -152,43 +125,20 @@ async function receptionDisplay(ctx: Ctx, user: Row): Promise<Row> {
   return display;
 }
 
-async function displayFromCookie(ctx: Ctx, req: Request): Promise<Row | undefined> {
+/** The reception account signed in on this screen, as its display record. */
+async function signedInDisplay(ctx: Ctx, req: Request): Promise<Row | undefined> {
   const auth = maybeAuth(req);
   if (auth && auth.user.role === 'reception' && gateState(auth) === 'ok') return await receptionDisplay(ctx, auth.user);
-  const token = cookies(req)[cookieNames(ctx).display];
-  if (!token) return undefined;
-  return await one(ctx.db, "SELECT * FROM display_devices WHERE token_hash = ? AND status = 'active'", sha256(token));
+  return undefined;
 }
 
 export function displayRoutes(ctx: Ctx): Router {
   const r = Router();
   r.use('/display', noStore);
 
-  r.post('/display/pair', rateLimit(ctx, 'pair', 10, 15 * 60_000, (req) => clientIp(req)), async (req, res) => {
-    const code = normalizePairingCode(str(req.body?.code, 'code', { max: 20 }));
-    const display = await one(
-      ctx.db,
-      "SELECT * FROM display_devices WHERE pairing_code_hash = ? AND status = 'pending' AND pairing_expires_at > ?",
-      sha256(code),
-      ctx.now(),
-    );
-    if (!display) throw new HttpError(400, 'invalid_pairing_code', 'That pairing code is not valid or has expired.');
-    const token = randomToken(32);
-    await run(
-      ctx.db,
-      "UPDATE display_devices SET token_hash = ?, status = 'active', pairing_code_hash = NULL, pairing_expires_at = NULL, last_seen_at = ? WHERE id = ?",
-      sha256(token),
-      ctx.now(),
-      display.id,
-    );
-    setCookie(ctx, res, cookieNames(ctx).display, token, 400 * 24 * 3600);
-    await audit(ctx, { id: null, role: 'display', ip: clientIp(req) }, 'display.paired', { type: 'display', id: display.id });
-    res.json({ ok: true });
-  });
-
   r.get('/display/current', async (req, res) => {
-    const display = await displayFromCookie(ctx, req);
-    if (!display) throw new HttpError(401, 'display_not_paired', 'This screen is not paired.');
+    const display = await signedInDisplay(ctx, req);
+    if (!display) throw new HttpError(401, 'display_sign_in_required', 'Sign in with a reception account to show the QR code.');
     await ctx.limiter.enforce(`display:${display.id}`, 120, 60_000);
     const branch = (await one(ctx.db, 'SELECT name, active FROM branches WHERE id = ?', display.branch_id))!;
     if (!branch.active) throw new HttpError(403, 'branch_inactive', 'This location is not active.');

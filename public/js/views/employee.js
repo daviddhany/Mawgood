@@ -1,5 +1,6 @@
 import { api, ApiError, get, post, qs } from '../api.js';
 import { captureFrame, classifyCameraError, openCamera, scanQrLoop, stopCamera } from '../camera.js';
+import { attendancePost, attendanceUpload, ensureDevice, requestReplacement } from '../devicekey.js';
 import { t } from '../i18n.js';
 import { link, navigate, state } from '../state.js';
 import {
@@ -61,7 +62,7 @@ export async function home() {
 
 // ---------- Scan + selfie flow ----------
 
-const FLAG_KEYS = ['untrusted_device', 'other_branch', 'outside_schedule', 'location_outside', 'location_low_accuracy', 'location_unavailable', 'implausible_travel', 'recent_failed_scans', 'location_mocked'];
+const FLAG_KEYS = ['untrusted_device', 'unsigned_device', 'other_branch', 'outside_schedule', 'location_outside', 'location_low_accuracy', 'location_unavailable', 'implausible_travel', 'recent_failed_scans', 'location_mocked'];
 
 export async function scan() {
   if (!state.me.user.noticeAcknowledged) {
@@ -141,7 +142,7 @@ export async function scan() {
     mount(root, spinner(t('scan.checkingCode')));
     if (locationPromise) await Promise.race([locationPromise, new Promise((r) => setTimeout(r, 4000))]);
     try {
-      scanSession = await post('/scan/start', { qr: value, location: location || undefined });
+      scanSession = await attendancePost('/scan/start', { qr: value, location: location || undefined }, state.me.user);
       stepConfirm();
     } catch (e) {
       if (e instanceof ApiError && e.code === 'reauth_required') {
@@ -226,7 +227,9 @@ export async function scan() {
       submit.disabled = true;
       mount(root, spinner(t('scan.submitting')));
       try {
-        const res = await api('POST', `/scan/${scanSession.scanSessionId}/selfie`, undefined, { raw: capturedBlob, contentType: 'image/jpeg', headers: scanHeaders() });
+        const challenge = scanSession.deviceChallenge?.challenge;
+        scanSession.deviceChallenge = null; // used; a retry fetches a fresh one
+        const res = await attendanceUpload(`/scan/${scanSession.scanSessionId}/selfie`, capturedBlob, state.me.user, scanHeaders(), challenge);
         scanSession = null;
         stepResult({ res });
       } catch (e) {
@@ -283,7 +286,9 @@ export async function scan() {
   async function submitException(category, note) {
     mount(root, spinner(t('scan.submitting')));
     try {
-      const res = await post(`/scan/${scanSession.scanSessionId}/exception`, { category, note }, { headers: scanHeaders() });
+      const challenge = scanSession.deviceChallenge?.challenge;
+      scanSession.deviceChallenge = null;
+      const res = await attendancePost(`/scan/${scanSession.scanSessionId}/exception`, { category, note }, state.me.user, scanHeaders(), challenge);
       scanSession = null;
       stepResult({ res });
     } catch (e) {
@@ -328,7 +333,10 @@ export async function scan() {
     );
   }
 
-  stepQr();
+  const device = await ensureDevice(state.me.user).catch(() => null);
+  const blocked = device && device.binding !== 'off' && (device.state !== 'approved' || (!device.available && device.binding === 'required'));
+  if (blocked) mount(root, h('h1', { class: 'scan-title' }, t('devicekey.title')), devicePanel(device, () => navigate('/app/scan', true)), h('div', { class: 'row center' }, h('button', { class: 'btn btn-ghost', onclick: () => navigate('/app') }, t('common.back'))));
+  else stepQr();
   return root;
 }
 
@@ -537,4 +545,38 @@ export async function account() {
       ),
     ),
   );
+}
+
+/** Explains why this browser/phone can't clock in, with a replacement request where it applies. */
+export function devicePanel(device, onChange) {
+  if (!device.available) return h('div', { class: 'alert alert-warn', role: 'alert' }, t('devicekey.unavailable'));
+  if (device.state === 'pending') return h('div', { class: 'alert alert-info', role: 'status' }, t('devicekey.pending'));
+  if (device.state === 'revoked') return h('div', { class: 'alert alert-bad', role: 'alert' }, t('devicekey.revoked'));
+  const message = device.state === 'rejected' ? t('devicekey.rejected') : device.state === 'no_active_device' ? t('devicekey.noActive') : t('devicekey.otherDevice');
+  const reasonEl = h('textarea', { id: 'dev-reason', rows: 3, maxlength: 500, required: true });
+  const err = h('div', { class: 'form-error', role: 'alert' });
+  const form = h(
+    'form',
+    { class: 'form card' },
+    h('div', { class: device.state === 'rejected' ? 'alert alert-bad' : 'alert alert-warn' }, message),
+    device.state === 'rejected' && device.rejectionReason ? h('p', { class: 'small muted' }, t('devicekey.rejectedReason', { reason: device.rejectionReason })) : null,
+    h('div', { class: 'field' }, h('label', { for: 'dev-reason' }, t('devicekey.reasonLabel')), reasonEl),
+    err,
+    h('button', { class: 'btn btn-primary', type: 'submit' }, t('devicekey.requestReplacement')),
+  );
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (reasonEl.value.trim().length < 5) {
+      err.textContent = t('form.minLength', { field: t('devicekey.reasonLabel'), n: 5 });
+      return;
+    }
+    try {
+      await requestReplacement(state.me.user, reasonEl.value.trim());
+      toast(t('devicekey.requestSent'), 'ok');
+      onChange();
+    } catch (ex) {
+      err.textContent = errorMessage(ex);
+    }
+  });
+  return form;
 }

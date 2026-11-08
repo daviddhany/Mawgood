@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -27,8 +28,20 @@ export function Screen({ children, scroll = true, edges }: { children: ReactNode
   );
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }} edges={edges ?? ['top']}>
-      {content}
+      <KeyboardShift>{content}</KeyboardShift>
     </SafeAreaView>
+  );
+}
+
+/**
+ * Keeps focused fields above the on-screen keyboard. Android draws edge to edge, so the window no
+ * longer resizes by itself; padding by the keyboard height works the same on Android and iOS.
+ */
+export function KeyboardShift({ children }: { children: ReactNode }) {
+  return (
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+      {children}
+    </KeyboardAvoidingView>
   );
 }
 
@@ -37,6 +50,7 @@ export function Txt({ children, style, muted, small, bold, center, color }: { ch
   const { start, rtl } = useI18n();
   return (
     <Text
+      textBreakStrategy="simple"
       style={[
         { color: color ?? (muted ? c.muted : c.text), fontSize: small ? 14 : 16, lineHeight: small ? 20 : 23, textAlign: center ? 'center' : start, writingDirection: rtl ? 'rtl' : 'ltr' },
         bold && { fontWeight: '700' },

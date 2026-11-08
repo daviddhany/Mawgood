@@ -3,6 +3,7 @@ import { currentLocale, initLocale, setLocale, t } from './i18n.js';
 import { isAdmin, isSuper, link, navigate, state } from './state.js';
 import { clear, errorMessage, h, mount, setTimeZone, spinner, toast } from './ui.js';
 import * as admin from './views/admin.js';
+import * as devicesView from './views/devices.js';
 import * as employee from './views/employee.js';
 import * as login from './views/login.js';
 import * as superAdmin from './views/super.js';
@@ -26,6 +27,7 @@ const ADMIN_ROUTES = [
   [/^\/admin\/exceptions$/, admin.exceptions],
   [/^\/admin\/corrections$/, admin.corrections],
   [/^\/admin\/alerts$/, admin.alerts],
+  [/^\/admin\/devices$/, devicesView.devices],
   // Departments, locations, working hours and holidays (kiosk screens stay Super Admin only).
   [/^\/admin\/org$/, superAdmin.org],
 ];
@@ -49,7 +51,7 @@ state.refreshMe = refreshMe;
 function navItems() {
   const items = [];
   if (isAdmin()) {
-    items.push(['/admin', t('nav.dashboard')], ['/admin/attendance', t('nav.attendance')], ['/admin/people', t('nav.people')], ['/admin/reviews', t('nav.reviews')], ['/admin/exceptions', t('nav.exceptions')], ['/admin/corrections', t('nav.corrections')], ['/admin/alerts', t('nav.alerts')], ['/admin/org', t('nav.org')]);
+    items.push(['/admin', t('nav.dashboard')], ['/admin/attendance', t('nav.attendance')], ['/admin/people', t('nav.people')], ['/admin/reviews', t('nav.reviews')], ['/admin/exceptions', t('nav.exceptions')], ['/admin/corrections', t('nav.corrections')], ['/admin/alerts', t('nav.alerts')], ['/admin/devices', t('nav.devices')], ['/admin/org', t('nav.org')]);
     if (isSuper()) items.push(['/admin/settings', t('nav.settings')], ['/admin/audit', t('nav.audit')]);
     items.push(['/app', t('nav.myAttendance')]);
   } else {

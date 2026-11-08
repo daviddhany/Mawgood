@@ -2,7 +2,8 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { router } from 'expo-router';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Badge, Button, ErrorNotice, Loading, Notice, Row, StatusBadge, Txt } from '@/components/ui';
+import { DeviceCard } from '@/components/DeviceCard';
+import { Badge, Button, ErrorNotice, KeyboardShift, Loading, Notice, Row, StatusBadge, Txt } from '@/components/ui';
 import { get } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { useSession } from '@/lib/session';
@@ -33,7 +34,8 @@ export default function Home() {
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }} edges={['top']}>
-      <ScrollView contentContainerStyle={{ padding: 20, gap: 18 }} refreshControl={<RefreshControl refreshing={loading && !!s} onRefresh={reload} tintColor={c.primary} />}>
+      <KeyboardShift>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 20, gap: 18 }} refreshControl={<RefreshControl refreshing={loading && !!s} onRefresh={reload} tintColor={c.primary} />}>
         <View style={{ gap: 2 }}>
           <Txt muted>{today}</Txt>
           <Txt bold style={{ fontSize: 28, lineHeight: 34 }}>
@@ -49,6 +51,8 @@ export default function Home() {
             </Txt>
           </Pressable>
         ) : null}
+
+        <DeviceCard />
 
         {error && !s ? <ErrorNotice error={error} onRetry={reload} /> : null}
         {!s && loading ? <Loading /> : null}
@@ -117,6 +121,7 @@ export default function Home() {
           </>
         ) : null}
       </ScrollView>
+      </KeyboardShift>
     </SafeAreaView>
   );
 }

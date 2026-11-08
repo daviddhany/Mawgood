@@ -49,9 +49,6 @@ describe('reception accounts', () => {
     const display = (await one(h.ctx.db, 'SELECT * FROM display_devices WHERE user_id = ?', receptionId))!;
     assert.equal(display.branch_id, h.branch.id);
     assert.equal(display.status, 'active');
-    // reception screens are managed through the account, not listed with paired screens
-    const org = await sa.get('/api/super/org');
-    assert.ok(org.body.displays.every((x: any) => x.id !== display.id));
   });
 
   test('codes it shows work for employee scans', async () => {
@@ -103,6 +100,6 @@ describe('reception accounts', () => {
     await sa.post(`/api/super/users/${receptionId}/deactivate`, { reason: 'Desk closed' });
     const off = await reception.get('/api/display/current');
     assert.equal(off.status, 401);
-    assert.equal(off.body.error.code, 'display_not_paired');
+    assert.equal(off.body.error.code, 'display_sign_in_required');
   });
 });

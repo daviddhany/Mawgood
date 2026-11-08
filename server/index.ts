@@ -30,7 +30,7 @@ async function main() {
       : http.createServer(app);
 
   server.listen(config.port, config.host, async () => {
-    console.log(`Hadir listening on ${config.host}:${config.port} (${config.env}, ${db.kind}); public origin ${config.appOrigin}`);
+    console.log(`Mawgood listening on ${config.host}:${config.port} (${config.env}, ${db.kind}); public origin ${config.appOrigin}`);
     const superAdmins = await one(db, "SELECT COUNT(*) AS n FROM users WHERE role = 'super_admin'");
     if (!superAdmins?.n) console.log('No Super Admin exists yet. Create one with: npm run create-superadmin');
   });

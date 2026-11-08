@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { clearSession, get, loadTokens, post, saveTokens, setUnauthorizedHandler } from './api';
+import { loadDeviceIdentity } from './deviceBinding';
 import { useI18n } from './i18n';
 
 export type Me = {
@@ -55,6 +56,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     });
     (async () => {
       try {
+        await loadDeviceIdentity();
         if (await loadTokens()) await refresh();
       } catch {
         await clearSession();
@@ -71,6 +73,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       me,
       refresh,
       async signIn(email, password) {
+        await loadDeviceIdentity(); // so the server can note a sign-in from a phone that isn't the approved one
         const res = await post<Me & { sessionToken: string; deviceToken: string }>('/auth/login', { email, password });
         await saveTokens(res.sessionToken, res.deviceToken);
         const { sessionToken: _s, deviceToken: _d, ...rest } = res;

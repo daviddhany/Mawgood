@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Image, KeyboardAvoidingView, Platform, View } from 'react-native';
+import { Image, View } from 'react-native';
 import { Button, Card, Field, H1, Notice, Row, Screen, Txt } from '@/components/ui';
 import { BASE_URL } from '@/lib/api';
 import { errorText, useI18n } from '@/lib/i18n';
@@ -9,22 +9,20 @@ export default function SignIn() {
   const { me } = useSession();
   const gate = me?.gate;
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <Screen>
+    <Screen>
         <Brand />
         {gate === 'mfa_pending' ? <MfaForm /> : gate === 'password_change' ? <PasswordForm /> : gate === 'mfa_enroll' ? <EnrollOnWeb /> : <LoginForm />}
         <LanguageToggle />
-      </Screen>
-    </KeyboardAvoidingView>
+    </Screen>
   );
 }
 
 function Brand() {
   return (
     <View style={{ alignItems: 'center', gap: 6, marginTop: 28, marginBottom: 8 }}>
-      <Image source={require('../../assets/logo.png')} style={{ width: 96, height: 96 }} accessibilityLabel="Hadir" />
+      <Image source={require('../../assets/logo.png')} style={{ width: 96, height: 96 }} accessibilityLabel="Mawgood" />
       <Txt bold center style={{ fontSize: 26, lineHeight: 32 }}>
-        Hadir · حاضر
+        Mawgood · موجود
       </Txt>
     </View>
   );

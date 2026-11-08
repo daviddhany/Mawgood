@@ -5,6 +5,7 @@ import type { Ctx } from './context.ts';
 import { HttpError } from './context.ts';
 import { newId, randomToken, safeEqual, sha256 } from './crypto.ts';
 import { one, run, tx, type Row } from './db.ts';
+import { issueChallenge, requireDeviceSignature } from './devicekeys.ts';
 import { currentDevice } from './devices.ts';
 import { ATTENDANCE_ROLES, clientIp, getAuth, noStore, oneOf, requireAuth, str, type Auth } from './http.ts';
 import { consumeQr, validateQr } from './qr.ts';
@@ -64,7 +65,7 @@ async function implausibleTravel(ctx: Ctx, userId: string, branch: Row, settings
 }
 
 /** Loads a scan session and checks it is bound to this signed-in employee, auth session, device and nonce. */
-async function bindScanSession(ctx: Ctx, req: Request): Promise<{ auth: Auth; scan: Row }> {
+async function bindScanSession(ctx: Ctx, req: Request, signed = true): Promise<{ auth: Auth; scan: Row }> {
   const auth = getAuth(req);
   const id = String(req.params.id ?? '');
   const scan = /^[0-9a-f-]{36}$/.test(id) ? await one(ctx.db, 'SELECT * FROM scan_sessions WHERE id = ?', id) : undefined;
@@ -86,6 +87,14 @@ async function bindScanSession(ctx: Ctx, req: Request): Promise<{ auth: Auth; sc
     throw new HttpError(410, 'scan_session_expired', 'This scan took too long and expired. Please scan the code again.');
   }
   if (scan.status !== 'awaiting_selfie') throw new HttpError(409, 'scan_already_submitted', 'This scan was already submitted.');
+  if (signed) {
+    // Every attendance-creating step is signed by the approved device, the same one that started the scan.
+    const { device } = await requireDeviceSignature(ctx, req, auth, await getSettings(ctx));
+    if (scan.device_key_id && device?.id !== scan.device_key_id) {
+      await audit(ctx, auth.actor, 'scan.session_mismatch', { type: 'scan_session', id: scan.id }, { reason: 'device_key' });
+      throw new HttpError(403, 'scan_session_mismatch', 'This scan does not match your current session. Please scan again.');
+    }
+  }
   return { auth, scan };
 }
 
@@ -147,6 +156,7 @@ export function scanRoutes(ctx: Ctx): Router {
     const settings = await getSettings(ctx);
     if (auth.session.reauth_required) throw new HttpError(401, 'reauth_required', 'For your security, please confirm your password before scanning.');
     if (!auth.user.notice_ack_at) throw new HttpError(403, 'notice_required', 'Please read the photo notice first.');
+    const bound = await requireDeviceSignature(ctx, req, auth, settings);
 
     let qr: Row;
     try {
@@ -156,9 +166,17 @@ export function scanRoutes(ctx: Ctx): Router {
       throw e;
     }
     const branch = (await one(ctx.db, 'SELECT * FROM branches WHERE id = ?', qr.branch_id))!;
-    const flags: string[] = [];
+    const flags: string[] = [...bound.flags];
     const device = await currentDevice(ctx, req, auth.user.id);
-    if (settings.device_policy === 'flag' && (!device || device.status !== 'trusted')) flags.push('untrusted_device');
+    // The older browser-credential check only applies where cryptographic binding doesn't.
+    const legacyDeviceCheck = settings.device_binding === 'off' || auth.user.role !== 'employee';
+    if (legacyDeviceCheck && settings.device_policy !== 'off' && (!device || device.status !== 'trusted')) {
+      if (settings.device_policy === 'enforce' && auth.user.role === 'employee') {
+        await audit(ctx, auth.actor, 'scan.device_not_approved', { type: 'device', id: device?.id ?? null });
+        throw new HttpError(403, 'device_not_approved', 'This phone is not approved for your account. Ask an Admin to approve it, or scan from your own phone.');
+      }
+      flags.push('untrusted_device');
+    }
     if (auth.user.branch_id && auth.user.branch_id !== branch.id) flags.push('other_branch');
     const loc = evaluateLocation(branch, req.body?.location, settings);
     flags.push(...loc.flags);
@@ -182,13 +200,14 @@ export function scanRoutes(ctx: Ctx): Router {
       if (qr.single_use && !await consumeQr(ctx, qr.id)) throw new HttpError(400, 'qr_used', 'This code was already used. Scan the new code on the screen.');
       await run(
         ctx.db,
-        `INSERT INTO scan_sessions (id, user_id, auth_session_id, device_id, qr_token_id, branch_id, event_type, nonce_hash, status,
+        `INSERT INTO scan_sessions (id, user_id, auth_session_id, device_id, device_key_id, qr_token_id, branch_id, event_type, nonce_hash, status,
           risk_flags, location_status, distance_m, location_accuracy_m, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_selfie', ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_selfie', ?, ?, ?, ?, ?, ?)`,
         id,
         auth.user.id,
         auth.session.id,
         device?.id ?? null,
+        bound.device?.id ?? null,
         qr.id,
         branch.id,
         next.type,
@@ -211,6 +230,8 @@ export function scanRoutes(ctx: Ctx): Router {
       selfieRequired: !auth.user.selfie_exempt,
       exceptionsAllowed: settings.allow_selfie_exceptions || !!auth.user.selfie_exempt,
       openShiftSince: next.openShift?.effective_in_at ?? next.openShift?.clock_in_at ?? null,
+      // Saves a round trip: the one-time challenge for signing the selfie (or exception) step.
+      deviceChallenge: bound.device ? await issueChallenge(ctx, auth.user.id, 'request', bound.device.id) : null,
     });
   });
 
@@ -315,7 +336,7 @@ export function scanRoutes(ctx: Ctx): Router {
   });
 
   r.post('/scan/:id/cancel', async (req, res) => {
-    const { scan } = await bindScanSession(ctx, req);
+    const { scan } = await bindScanSession(ctx, req, false);
     await run(ctx.db, "UPDATE scan_sessions SET status = 'rejected', failure_reason = 'cancelled', completed_at = ? WHERE id = ? AND status = 'awaiting_selfie'", ctx.now(), scan.id);
     res.json({ ok: true });
   });

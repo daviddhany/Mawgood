@@ -5,11 +5,10 @@ import { loadConfig } from '../config.ts';
 import { createCtx } from '../context.ts';
 import { hashPassword, newId, randomToken } from '../crypto.ts';
 import { one, openConfiguredDb, run } from '../db.ts';
-import { createDisplayPairing } from '../qr.ts';
 
 /**
- * Development/demo data only. Creates a branch, schedule, departments, a display pairing code,
- * one Admin (photo reviewer) and a few employees, each with a random password.
+ * Development/demo data only. Creates a branch, schedule, departments, a reception account (the
+ * QR screen), one Admin (photo reviewer) and a few employees, each with a random password.
  * Credentials are written to DATA_DIR/demo-credentials.txt (never printed, never committed).
  */
 const config = loadConfig();
@@ -77,8 +76,22 @@ for (const [num, name, role, dept, sched, reviewer] of people) {
   );
   lines.push(`${role.padEnd(9)} ${email.padEnd(28)} ${password}`);
 }
-const pairing = await createDisplayPairing(ctx, branchId, 'Lobby screen', { id: null, role: 'cli' });
-lines.push('', `Display pairing code (open /display, valid 15 min): ${pairing.pairingCode}`);
+// Reception: signs in and goes straight to the branch QR screen at /display (no pairing code).
+{
+  const password = randomToken(12);
+  const email = 'reception@demo.hadir.test';
+  await run(
+    ctx.db,
+    "INSERT INTO users (id, employee_number, email, full_name, role, password_hash, branch_id, created_at, updated_at) VALUES (?, 'R100', ?, 'Lobby Reception', 'reception', ?, ?, ?, ?)",
+    newId(),
+    email,
+    await hashPassword(password, config.scryptN),
+    branchId,
+    now,
+    now,
+  );
+  lines.push(`${'reception'.padEnd(9)} ${email.padEnd(28)} ${password}`, '', 'QR screen: sign in as reception, it opens /display automatically.');
+}
 await audit(ctx, { id: null, role: 'cli' }, 'demo.seeded', { type: 'branch', id: branchId });
 const file = path.join(config.dataDir, 'demo-credentials.txt');
 fs.writeFileSync(file, lines.join('\n') + '\n', { mode: 0o600 });

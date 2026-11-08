@@ -126,7 +126,8 @@ export function deleteUserHandler(ctx: Ctx) {
       return;
     }
     await tx(ctx.db, async () => {
-      for (const t of ['scan_failures', 'scan_sessions', 'sessions', 'devices']) await run(ctx.db, `DELETE FROM ${t} WHERE user_id = ?`, target.id);
+      await run(ctx.db, 'UPDATE users SET active_device_key_id = NULL WHERE id = ?', target.id);
+      for (const t of ['scan_failures', 'scan_sessions', 'sessions', 'devices', 'device_challenges', 'device_replacement_requests', 'employee_devices']) await run(ctx.db, `DELETE FROM ${t} WHERE user_id = ?`, target.id);
       await run(ctx.db, 'DELETE FROM users WHERE id = ?', target.id);
     });
     await audit(ctx, auth.actor, 'user.deleted', { type: 'user', id: target.id }, details);

@@ -10,9 +10,9 @@ type Spec =
   | { type: 'string'; default: string; max: number; validate?: (v: string) => boolean };
 
 export const SETTINGS_SPEC = {
-  org_name: { type: 'string', default: 'Hadir', max: 80 },
+  org_name: { type: 'string', default: 'Mawgood', max: 80 },
   org_timezone: { type: 'string', default: 'Africa/Cairo', max: 64, validate: isValidTimeZone },
-  qr_refresh_seconds: { type: 'int', default: 15, min: 10, max: 60 },
+  qr_refresh_seconds: { type: 'int', default: 5, min: 5, max: 60 },
   qr_grace_seconds: { type: 'int', default: 5, min: 0, max: 15 },
   scan_session_ttl_seconds: { type: 'int', default: 120, min: 30, max: 600 },
   min_event_interval_minutes: { type: 'int', default: 5, min: 1, max: 120 },
@@ -22,7 +22,13 @@ export const SETTINGS_SPEC = {
   scan_review_policy: { type: 'enum', default: 'auto', values: ['auto', 'manual'] },
   allow_selfie_exceptions: { type: 'bool', default: true },
   selfie_retention_days: { type: 'int', default: 30, min: 1, max: 365 },
-  device_policy: { type: 'enum', default: 'flag', values: ['off', 'flag'] },
+  // enforce: employees can only scan from an approved device (others need Admin approval).
+  device_policy: { type: 'enum', default: 'enforce', values: ['off', 'flag', 'enforce'] },
+  // Cryptographic device binding: attendance requests must be signed by the employee's approved
+  // device key. optional = verify when signed, flag when not (rollout); off = not used.
+  device_binding: { type: 'enum', default: 'required', values: ['off', 'optional', 'required'] },
+  // Employees have one active sign-in; signing in elsewhere signs out the other devices.
+  single_session: { type: 'bool', default: true },
   require_mfa_for_admins: { type: 'bool', default: true },
   session_idle_minutes: { type: 'int', default: 30, min: 5, max: 720 },
   session_absolute_hours: { type: 'int', default: 12, min: 1, max: 720 },

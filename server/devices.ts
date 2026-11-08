@@ -32,7 +32,7 @@ export function ensureDeviceToken(ctx: Ctx, req: Request, res: Response): string
 export function deviceLabel(ua: string | undefined): string {
   if (!ua) return 'Unknown browser';
   const app = /HadirMobile\/[\d.]+ \((ios|android)\)/i.exec(ua);
-  if (app) return `Hadir app on ${app[1].toLowerCase() === 'ios' ? 'iOS' : 'Android'}`;
+  if (app) return `Mawgood app on ${app[1].toLowerCase() === 'ios' ? 'iOS' : 'Android'}`;
   const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
   const os = /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : 'Unknown OS';
   return `${browser} on ${os}`;
@@ -57,9 +57,12 @@ export async function registerDevice(ctx: Ctx, user: Row, token: string, ua: str
     await raiseAlert(ctx, 'shared_device', 'medium', user.id, { otherAccounts: Number(others!.n) });
   }
   const hasTrusted = await one(ctx.db, "SELECT 1 FROM devices WHERE user_id = ? AND status = 'trusted'", user.id);
+  // Only a brand-new account's very first device is trusted automatically. A later device, including
+  // one replacing a removed phone, waits for an Admin, so a colleague can't slip in after a removal.
+  const hadDevices = await one(ctx.db, 'SELECT 1 FROM devices WHERE user_id = ?', user.id);
   // Trust on first use: the very first browser an employee signs in with is trusted; later ones
   // are "pending" until an Admin approves them (the device replacement process).
-  const status = hasTrusted ? 'pending' : 'trusted';
+  const status = hadDevices ? 'pending' : 'trusted';
   const id = newId();
   await run(
     ctx.db,
@@ -72,7 +75,7 @@ export async function registerDevice(ctx: Ctx, user: Row, token: string, ua: str
     now,
     now,
   );
-  if (hasTrusted) await raiseAlert(ctx, 'new_device', 'low', user.id, { label: deviceLabel(ua) });
+  if (hadDevices) await raiseAlert(ctx, 'new_device', hasTrusted ? 'low' : 'medium', user.id, { label: deviceLabel(ua) });
   return (await one(ctx.db, 'SELECT * FROM devices WHERE id = ?', id))!;
 }
 

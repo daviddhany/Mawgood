@@ -22,10 +22,11 @@ import {
   todayIn,
   toast,
 } from '../ui.js';
+import { deviceHistory } from './devices.js';
 import { attendanceView } from './employee.js';
 import { superProfileTools } from './super.js';
 
-const FLAG_KEYS = ['untrusted_device', 'other_branch', 'outside_schedule', 'location_outside', 'location_low_accuracy', 'location_unavailable', 'implausible_travel', 'recent_failed_scans', 'location_mocked'];
+const FLAG_KEYS = ['untrusted_device', 'unsigned_device', 'other_branch', 'outside_schedule', 'location_outside', 'location_low_accuracy', 'location_unavailable', 'implausible_travel', 'recent_failed_scans', 'location_mocked'];
 
 function personLink(id, name) {
   return link(`/admin/people/${id}`, name);
@@ -326,6 +327,7 @@ export async function profile(id) {
       return adjustments.length ? adjustmentsList(adjustments, false) : empty(t('common.none'));
     }));
     if (isSuper()) side.append(sideSection(t('profile.security'), () => superProfileTools.security(id)));
+    if (u.role === 'employee') side.append(sideSection(t('devices.history'), () => deviceHistory(id)));
   }
 
   await refresh();

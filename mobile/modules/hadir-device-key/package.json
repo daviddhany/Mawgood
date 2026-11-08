@@ -1,0 +1,10 @@
+{
+  "name": "hadir-device-key",
+  "version": "1.0.0",
+  "description": "Hadir device identity: a non-exportable ECDSA P-256 key in Android Keystore / iOS Secure Enclave",
+  "main": "index.ts",
+  "license": "UNLICENSED",
+  "author": "Hadir",
+  "homepage": "https://github.com/daviddhany/Hadir",
+  "private": true
+}

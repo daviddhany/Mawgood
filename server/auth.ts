@@ -16,6 +16,7 @@ import {
   verifyTotp,
 } from './crypto.ts';
 import { one, run, type Row } from './db.ts';
+import { noteLoginDevice } from './devicekeys.ts';
 import { ensureDeviceToken, registerDevice } from './devices.ts';
 import {
   ADMIN_ROLES,
@@ -180,11 +181,17 @@ export function authRoutes(ctx: Ctx): Router {
     const deviceToken = ensureDeviceToken(ctx, req, res);
     const device = await registerDevice(ctx, user, deviceToken, req.headers['user-agent']);
     const { session, token } = await createSession(ctx, req, res, user, device.id);
+    // One active sign-in per employee: sharing a password logs the owner out, so it can't go unnoticed.
+    if (settings.single_session && user.role === 'employee') {
+      const ended = await revokeUserSessions(ctx, user.id, 'signed_in_elsewhere', session.id);
+      if (ended) await audit(ctx, { id: user.id, role: user.role, ip: clientIp(req) }, 'auth.other_sessions_ended', { type: 'user', id: user.id }, { sessions: ended });
+    }
     await audit(ctx, { id: user.id, role: user.role, ip: clientIp(req) }, 'auth.login', { type: 'session', id: session.id }, { deviceStatus: device.status });
     const mobile = isMobileClient(req);
     (req as any).auth = { session, user, actor: { id: user.id, role: user.role }, via: mobile ? 'bearer' : 'cookie' };
     // The app stores these in the OS secure store (Keychain / Keystore); browsers get HttpOnly cookies instead.
-    res.json(mobile ? { ...mePayload(ctx, req), sessionToken: token, deviceToken } : await mePayload(ctx, req));
+    await noteLoginDevice(ctx, req, user, { id: user.id, role: user.role, ip: clientIp(req) });
+    res.json(mobile ? { ...(await mePayload(ctx, req)), sessionToken: token, deviceToken } : await mePayload(ctx, req));
   });
 
   r.post('/auth/mfa/verify', requireAuth(undefined, { allowGate: ['mfa_pending'] }), async (req, res) => {

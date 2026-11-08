@@ -9,34 +9,22 @@ let refreshTimer = null;
 let pollTimer = null;
 let tickTimer = null;
 let currentVersion = null;
-// Set when a reception account is signed in (it needs no pairing code and can sign out here).
+// The signed-in reception account (it can sign out here).
 let reception = null;
 
-function pairView(message) {
-  const code = h('input', { id: 'pair-code', autocomplete: 'off', autocapitalize: 'characters', maxlength: 12, required: true });
-  const err = h('div', { class: 'form-error', role: 'alert' }, message || '');
-  const form = h(
-    'form',
-    { class: 'form pair-form' },
-    h('h1', null, t('display.setupTitle')),
-    h('p', null, t('display.setupIntro')),
-    h('div', { class: 'field' }, h('label', { for: 'pair-code' }, t('display.pairingCode')), code),
-    err,
-    h('button', { class: 'btn btn-primary btn-block', type: 'submit' }, t('display.pair')),
-    h('p', { class: 'muted small' }, t('display.orReception')),
-    h('a', { class: 'btn btn-secondary btn-block', href: '/login' }, t('display.signInReception')),
+/** Not signed in: the QR screen opens only for a reception account (no pairing code). */
+function signInView() {
+  mount(
+    root,
+    h(
+      'div',
+      { class: 'form pair-form' },
+      h('img', { class: 'display-logo', src: '/logo.svg', alt: '' }),
+      h('h1', null, t('display.setupTitle')),
+      h('p', null, t('display.signInIntro')),
+      h('a', { class: 'btn btn-primary btn-block', href: '/login' }, t('display.signInReception')),
+    ),
   );
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      await post('/display/pair', { code: code.value });
-      start();
-    } catch (ex) {
-      err.textContent = ex instanceof ApiError && ex.code === 'invalid_pairing_code' ? t('error.invalid_pairing_code') : t('error.generic');
-    }
-  });
-  mount(root, form);
-  code.focus();
 }
 
 function frame() {
@@ -103,9 +91,9 @@ async function start() {
       // Fetch slightly after the server-side rotation so the new code is ready.
       refreshTimer = setTimeout(fetchCode, Math.max(300, d.refreshInMs + 150));
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'display_not_paired') {
+      if (e instanceof ApiError && e.code === 'display_sign_in_required') {
         stop();
-        return pairView();
+        return signInView();
       }
       if (e instanceof ApiError && e.code === 'reception_no_branch') {
         stop();
@@ -145,7 +133,7 @@ async function boot() {
       initLocale(me.user.locale);
     }
   } catch {
-    /* not signed in: a paired screen or the pairing form */
+    /* not signed in: the sign-in prompt */
   }
   start();
 }

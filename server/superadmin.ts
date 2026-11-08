@@ -8,7 +8,6 @@ import { HttpError } from './context.ts';
 import { hashPassword, newId } from './crypto.ts';
 import { all, one, run, tx, type Row } from './db.ts';
 import { ADMIN_ROLES, bool, getAuth, idParam, intIn, noStore, oneOf, reason, requireAuth, requireRecentAuth, str, SUPER_ROLES } from './http.ts';
-import { createDisplayPairing } from './qr.ts';
 import { runRetention } from './selfies.ts';
 import { getSettings, saveSettings, validateSettingsPatch } from './settings.ts';
 import { dateRange, isDate, isHHMM, isValidTimeZone } from './time.ts';
@@ -20,7 +19,7 @@ async function activeSuperAdmins(ctx: Ctx): Promise<number> {
 export function superRoutes(ctx: Ctx): Router {
   const r = Router();
   // Admins may manage the organisation structure (departments, locations, working hours, holidays).
-  // Everything else under /super (accounts, kiosk pairing, settings, audit, security) is Super Admin only.
+  // Everything else under /super (accounts, settings, audit, security) is Super Admin only.
   const ADMIN_ORG_PATH = /^\/super\/(org|departments(\/[^/]+)?|branches(\/[^/]+)?|schedules(\/[^/]+)?|holidays(\/[^/]+)?)$/;
   r.use('/super', noStore, (req, res, next) => requireAuth(ADMIN_ORG_PATH.test(req.originalUrl.split('?')[0].replace(/^\/api/, '')) ? ADMIN_ROLES : SUPER_ROLES)(req, res, next));
   const recent = requireRecentAuth(ctx);
@@ -169,7 +168,6 @@ export function superRoutes(ctx: Ctx): Router {
         segments: segments.filter((g) => g.schedule_id === s.id).map(({ schedule_id: _id, ...g }) => g),
       })),
       holidays: await all(ctx.db, 'SELECT h.*, b.name AS branch_name FROM holidays h LEFT JOIN branches b ON b.id = h.branch_id ORDER BY date DESC LIMIT 200'),
-      displays: !isSuper ? [] : await all(ctx.db, "SELECT d.id, d.name, d.status, d.branch_id, d.created_at, d.last_seen_at, d.pairing_expires_at, b.name AS branch_name FROM display_devices d JOIN branches b ON b.id = d.branch_id WHERE d.status != 'revoked' AND d.user_id IS NULL ORDER BY d.created_at DESC"),
     });
   });
 
@@ -222,24 +220,6 @@ export function superRoutes(ctx: Ctx): Router {
     if (f.code && await one(ctx.db, 'SELECT 1 FROM branches WHERE code = ? AND id != ?', f.code, id)) throw new HttpError(409, 'duplicate', 'A branch with this code exists.');
     await run(ctx.db, `UPDATE branches SET ${Object.keys(f).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...(Object.values(f) as any[]), id);
     await audit(ctx, auth.actor, 'branch.updated', { type: 'branch', id }, f);
-    res.json({ ok: true });
-  });
-
-  r.post('/super/branches/:id/displays', async (req, res) => {
-    const auth = getAuth(req);
-    const id = idParam(req.params.id);
-    if (!await one(ctx.db, 'SELECT 1 FROM branches WHERE id = ? AND active = 1', id)) throw new HttpError(404, 'not_found', 'Branch not found or inactive.');
-    const name = str(req.body?.name, 'name', { max: 80 });
-    res.status(201).json(await createDisplayPairing(ctx, id, name, auth.actor));
-  });
-
-  r.post('/super/displays/:id/revoke', async (req, res) => {
-    const auth = getAuth(req);
-    const id = idParam(req.params.id);
-    await run(ctx.db, "UPDATE display_devices SET status = 'revoked', token_hash = NULL WHERE id = ?", id);
-    // Outstanding codes from that screen stop working immediately.
-    await run(ctx.db, 'UPDATE qr_tokens SET expires_at = LEAST(expires_at, ?) WHERE display_id = ?', ctx.now() - 1, id);
-    await audit(ctx, auth.actor, 'display.revoked', { type: 'display', id });
     res.json({ ok: true });
   });
 

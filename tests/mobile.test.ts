@@ -58,7 +58,7 @@ describe('mobile app authentication', () => {
     assert.match(r.body.deviceToken, /^[A-Za-z0-9_-]{43}$/);
     assert.deepEqual(r.cookies, []);
     const dev = (await one(h.ctx.db, 'SELECT label FROM devices WHERE user_id = ? ORDER BY first_seen_at DESC', h.users.emp.id))!;
-    assert.equal(dev.label, 'Hadir app on Android');
+    assert.equal(dev.label, 'Mawgood app on Android');
     // web logins never receive tokens in the body
     const web = await fetch(h.base + '/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: h.users.emp2.email, password: PASSWORD }) });
     const body = (await web.json()) as any;

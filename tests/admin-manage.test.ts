@@ -26,7 +26,6 @@ describe('organisation managed by Admins', () => {
     assert.equal(s.status, 201);
     const org = await admin.get('/api/super/org');
     assert.equal(org.status, 200);
-    assert.deepEqual(org.body.displays, [], 'kiosk screens are Super Admin only');
     const early = org.body.schedules.find((x: any) => x.name === 'Early 08-16');
     assert.deepEqual(early.segments, [{ weekday: 1, start_time: '08:00', end_time: '16:00' }]);
   });
@@ -56,8 +55,7 @@ describe('organisation managed by Admins', () => {
     assert.equal((await admin.post('/api/super/departments', { name: 'Ops 2', code: 'OPS' })).status, 409);
   });
 
-  test('kiosk pairing, settings, audit and security stay Super Admin only', async () => {
-    assert.equal((await admin.post(`/api/super/branches/${h.branch.id}/displays`, { name: 'Lobby 2' })).status, 403);
+  test('settings, audit and security stay Super Admin only', async () => {
     assert.equal((await admin.get('/api/super/settings')).status, 403);
     assert.equal((await admin.get('/api/super/audit')).status, 403);
     assert.equal((await admin.get(`/api/super/users/${h.users.emp.id}/security`)).status, 403);

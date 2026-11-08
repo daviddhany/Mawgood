@@ -31,7 +31,7 @@ describe('QR token validation', () => {
 
   test('accepts the previous token during the refresh grace window', async () => {
     const qr = await h.qr();
-    h.advance(17_000); // display has already moved on, grace still covers it
+    h.advance(7_000); // 5 s codes: the display has moved on, the 5 s grace still covers it
     assert.notEqual(await h.qr(), qr);
     const r = await startScan(emp, qr);
     assert.equal(r.status, 200, JSON.stringify(r.body));
@@ -116,10 +116,20 @@ describe('QR token validation', () => {
     assert.equal(ok.status, 200, JSON.stringify(ok.body));
   });
 
-  test('the display endpoint requires a paired screen and never exposes the raw token', async () => {
+  test('codes rotate every 5 seconds and there is no pairing code route', async () => {
+    const { getSettings } = await import('../server/settings.ts');
+    assert.equal((await getSettings(h.ctx)).qr_refresh_seconds, 5);
+    const a = await h.qr();
+    h.advance(5_000);
+    assert.notEqual(await h.qr(), a);
+    const pair = await emp.post('/api/display/pair', { code: 'ABCDE-FGHJK' });
+    assert.equal(pair.status, 404);
+  });
+
+  test('the QR screen needs a signed-in reception account', async () => {
     const anon = await emp.get('/api/display/current');
     assert.equal(anon.status, 401);
-    assert.equal(anon.body.error.code, 'display_not_paired');
+    assert.equal(anon.body.error.code, 'display_sign_in_required');
   });
 });
 

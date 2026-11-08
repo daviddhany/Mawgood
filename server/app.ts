@@ -7,6 +7,7 @@ import { authRoutes } from './auth.ts';
 import type { Ctx } from './context.ts';
 import { HttpError } from './context.ts';
 import { safeEqual } from './crypto.ts';
+import { deviceAdminRoutes, deviceRoutes } from './devicekeys.ts';
 import { csrfGuard, devCors, errorHandler, noStore, securityHeaders, sessionLoader } from './http.ts';
 import { runJobs } from './jobs.ts';
 import { meRoutes } from './me.ts';
@@ -27,7 +28,8 @@ export function createApp(ctx: Ctx): express.Express {
   const api = express.Router();
   api.use(devCors(ctx));
   api.use(noStore);
-  api.use(express.json({ limit: '64kb', type: 'application/json' }));
+  // The raw bytes are kept so device signatures can cover the exact body that was sent.
+  api.use(express.json({ limit: '64kb', type: 'application/json', verify: (req, _res, buf) => ((req as express.Request & { rawBody?: Buffer }).rawBody = Buffer.from(buf)) }));
   api.use(sessionLoader(ctx));
   api.use(csrfGuard(ctx));
   // Generous global ceiling per client; tighter per-endpoint limits live in the routes.
@@ -44,6 +46,8 @@ export function createApp(ctx: Ctx): express.Express {
   });
   api.use(authRoutes(ctx));
   api.use(displayRoutes(ctx));
+  api.use(deviceRoutes(ctx));
+  api.use(deviceAdminRoutes(ctx));
   api.use(scanRoutes(ctx));
   api.use(meRoutes(ctx));
   api.use(adminRoutes(ctx));

@@ -355,7 +355,71 @@ const SCHEMA = String.raw`
   CREATE TRIGGER audit_append_only BEFORE UPDATE OR DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION hadir_forbid('audit log is append-only');
 `;
 
-const MIGRATIONS: string[] = [SCHEMA];
+// 2: cryptographic device binding. One employee = one approved device, identified by a P-256
+// public key whose private half never leaves the phone's keystore (or the browser's key store).
+const DEVICE_KEYS = `
+  CREATE TABLE employee_devices (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id),
+    device_id TEXT NOT NULL UNIQUE,            -- base64url SHA-256 fingerprint of the public key (SPKI)
+    public_key TEXT NOT NULL,                  -- base64 SPKI DER; never a private key
+    key_algorithm TEXT NOT NULL CHECK (key_algorithm IN ('ES256')),
+    platform TEXT NOT NULL CHECK (platform IN ('android', 'ios', 'web')),
+    device_model TEXT,
+    os_version TEXT,
+    app_version TEXT,
+    hardware_backed INTEGER NOT NULL DEFAULT 0,
+    attestation_status TEXT NOT NULL DEFAULT 'not_checked',
+    status TEXT NOT NULL CHECK (status IN ('approved', 'pending', 'rejected', 'revoked', 'replaced')),
+    registration_type TEXT CHECK (registration_type IN ('first_device_automatic', 'admin_approved_replacement')),
+    registered_at BIGINT NOT NULL,
+    approved_at BIGINT,
+    approved_by TEXT,
+    revoked_at BIGINT,
+    revoked_by TEXT,
+    revoke_reason TEXT,
+    replaced_by_device_id TEXT,
+    replacement_reason TEXT,
+    last_authenticated_at BIGINT
+  );
+  -- The core rule, enforced by the database itself: at most one approved device per employee.
+  CREATE UNIQUE INDEX one_approved_device_per_user ON employee_devices(user_id) WHERE status = 'approved';
+  CREATE INDEX idx_employee_devices_user_status ON employee_devices(user_id, status);
+
+  CREATE TABLE device_challenges (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id),
+    device_key_id TEXT REFERENCES employee_devices(id),
+    purpose TEXT NOT NULL CHECK (purpose IN ('request', 'register', 'replace')),
+    nonce_hash TEXT NOT NULL UNIQUE,
+    created_at BIGINT NOT NULL,
+    expires_at BIGINT NOT NULL,
+    used_at BIGINT
+  );
+  CREATE INDEX idx_device_challenges_expiry ON device_challenges(expires_at);
+
+  CREATE TABLE device_replacement_requests (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id),
+    new_device_key_id TEXT NOT NULL REFERENCES employee_devices(id),
+    old_device_key_id TEXT REFERENCES employee_devices(id),
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
+    created_at BIGINT NOT NULL,
+    decided_by TEXT,
+    decided_at BIGINT,
+    decision_reason TEXT
+  );
+  CREATE UNIQUE INDEX one_pending_replacement_per_user ON device_replacement_requests(user_id) WHERE status = 'pending';
+
+  ALTER TABLE scan_sessions ADD COLUMN device_key_id TEXT;
+  ALTER TABLE users ADD COLUMN active_device_key_id TEXT REFERENCES employee_devices(id);
+  -- The key a session has proven it holds (set only after a valid signature), used to sign out
+  -- exactly the old phone when a replacement is approved.
+  ALTER TABLE sessions ADD COLUMN device_key_id TEXT REFERENCES employee_devices(id);
+`;
+
+const MIGRATIONS: string[] = [SCHEMA, DEVICE_KEYS];
 
 /** `?` -> `$n`, ignoring question marks inside quoted strings. */
 export function toPg(sql: string): string {

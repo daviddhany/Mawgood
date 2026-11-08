@@ -107,8 +107,8 @@ export function csrfGuard(ctx: Ctx): RequestHandler {
     const origin = req.headers.origin;
     if (origin && origin !== ctx.config.appOrigin && !ctx.config.devCorsOrigins.includes(origin)) throw new HttpError(403, 'bad_origin', 'Request blocked.');
     const auth = maybeAuth(req);
-    // Login and display pairing replace any existing session, so they rely on SameSite + Origin.
-    const exempt = req.path === '/auth/login' || req.path === '/display/pair';
+    // Login replaces any existing session, so it relies on SameSite + Origin.
+    const exempt = req.path === '/auth/login';
     // Bearer tokens are never attached by a browser automatically, so they cannot be forged cross-site.
     if (auth && !exempt && auth.via === 'cookie') {
       const sent = req.headers['x-csrf-token'];

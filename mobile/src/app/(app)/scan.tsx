@@ -8,10 +8,11 @@ import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as Location from 'expo-location';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Image, Linking, StyleSheet, View } from 'react-native';
+import { Image, Linking, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Badge, Button, Card, Field, H1, Loading, Notice, Row, Txt } from '@/components/ui';
+import { Badge, Button, Card, Field, H1, KeyboardShift, Loading, Notice, Row, Txt } from '@/components/ui';
 import { ApiError, deleteFile, get, post, uploadSelfie, withTimeout } from '@/lib/api';
+import { attendancePost, selfieSignature } from '@/lib/deviceBinding';
 import { errorText, useI18n } from '@/lib/i18n';
 import { useSession } from '@/lib/session';
 import { useColors } from '@/lib/theme';
@@ -25,6 +26,8 @@ type ScanSession = {
   selfieRequired: boolean;
   exceptionsAllowed: boolean;
   openShiftSince: number | null;
+  /** One-time challenge for signing the next step with this phone's key (when binding applies). */
+  deviceChallenge?: { challenge: string } | null;
 };
 type Result = { result: 'recorded' | 'pending_review'; eventType: string; serverTime: number; branchName: string; verificationStatus: string; reviewReasons: string[]; lateMinutes?: number; earlyLeaveMinutes?: number };
 type Problem = 'camera_denied' | 'camera_unavailable' | 'capture_failed';
@@ -40,13 +43,15 @@ type Step =
   | { name: 'done'; result: Result }
   | { name: 'failed'; error: unknown };
 
-const FLAGS = ['untrusted_device', 'other_branch', 'outside_schedule', 'location_outside', 'location_low_accuracy', 'location_unavailable', 'location_mocked', 'implausible_travel', 'recent_failed_scans'];
-const RETRYABLE = ['qr_expired', 'qr_invalid', 'qr_used', 'qr_reused', 'scan_session_expired', 'state_changed', 'scan_session_mismatch', 'scan_session_not_found', 'network', 'rate_limited'];
+const FLAGS = ['untrusted_device', 'unsigned_device', 'other_branch', 'outside_schedule', 'location_outside', 'location_low_accuracy', 'location_unavailable', 'location_mocked', 'implausible_travel', 'recent_failed_scans'];
+const RETRYABLE = ['qr_expired', 'qr_invalid', 'qr_used', 'qr_reused', 'scan_session_expired', 'state_changed', 'scan_session_mismatch', 'scan_session_not_found', 'network', 'rate_limited', 'device_challenge_expired', 'device_challenge_replayed'];
 
 export default function Scan() {
   const { t, fmtTime } = useI18n();
   const c = useColors();
-  const { refresh } = useSession();
+  const { refresh, me } = useSession();
+  const user = useRef(me?.user);
+  user.current = me?.user;
   const [permission, requestPermission] = useCameraPermissions();
   const [step, setStep] = useState<Step>({ name: 'qr' });
   const [secondsLeft, setSecondsLeft] = useState(0);
@@ -108,7 +113,7 @@ export default function Scan() {
     setStep({ name: 'checking' });
     if (locationTask.current) await Promise.race([locationTask.current, new Promise((r) => setTimeout(r, 5000))]);
     try {
-      const s = await post<ScanSession>('/scan/start', { qr, location: location.current ?? undefined });
+      const s = await attendancePost<ScanSession>('/scan/start', { qr, location: location.current ?? undefined }, user.current!);
       session.current = s;
       deadline.current = Date.now() + s.expiresInSeconds * 1000;
       setStep({ name: 'confirm' });
@@ -165,7 +170,9 @@ export default function Scan() {
     const s = session.current!;
     setStep({ name: 'submitting' });
     try {
-      const res = await uploadSelfie(s.scanSessionId, s.nonce, uri);
+      const signature = await selfieSignature(s.scanSessionId, uri, user.current!, s.deviceChallenge?.challenge);
+      s.deviceChallenge = null; // used; a retry fetches a fresh challenge
+      const res = await uploadSelfie(s.scanSessionId, s.nonce, uri, signature);
       session.current = null;
       deleteFile(uri);
       refresh().catch(() => {});
@@ -186,7 +193,9 @@ export default function Scan() {
     const s = session.current!;
     setStep({ name: 'submitting' });
     try {
-      const res = await post<Result>(`/scan/${s.scanSessionId}/exception`, { category, note }, { 'X-Scan-Nonce': s.nonce });
+      const challenge = s.deviceChallenge?.challenge;
+      s.deviceChallenge = null;
+      const res = await attendancePost<Result>(`/scan/${s.scanSessionId}/exception`, { category, note }, user.current!, { 'X-Scan-Nonce': s.nonce }, challenge);
       session.current = null;
       setStep({ name: 'done', result: res });
     } catch (e) {
@@ -436,7 +445,11 @@ function Shell({ children }: { children: React.ReactNode }) {
   const c = useColors();
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
-      <View style={{ flex: 1, padding: 16, gap: 14, justifyContent: 'center' }}>{children}</View>
+      <KeyboardShift>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, padding: 16, gap: 14, justifyContent: 'center' }}>
+          {children}
+        </ScrollView>
+      </KeyboardShift>
     </SafeAreaView>
   );
 }

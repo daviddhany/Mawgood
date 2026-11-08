@@ -34,7 +34,8 @@ export type AlertType =
   | 'shared_device'
   | 'implausible_travel'
   | 'outside_geofence'
-  | 'repeated_failed_mfa';
+  | 'repeated_failed_mfa'
+  | 'device_replacement_requested';
 
 /** Raises a security alert, de-duplicated per user+type while one is still open in the last hour. */
 export async function raiseAlert(

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { userTimeZone } from './attendance.ts';
-import { createUserHandler, deleteUserHandler, resetPasswordHandler } from './accounts.ts';
+import { canManage, createUserHandler, deleteUserHandler, resetPasswordHandler } from './accounts.ts';
 import { audit } from './audit.ts';
 import type { Ctx } from './context.ts';
 import { HttpError } from './context.ts';
@@ -149,6 +149,33 @@ export function adminRoutes(ctx: Ctx): Router {
   // Admins manage employees only; Super Admins anyone but themselves (see canManage).
   r.post('/admin/users/:id/reset-password', requireRecentAuth(ctx), resetPasswordHandler(ctx));
   r.post('/admin/users/:id/delete', requireRecentAuth(ctx), deleteUserHandler(ctx));
+
+  // Devices: an employee can only scan from an approved device (device_policy 'enforce').
+  r.get('/admin/users/:id/devices', async (req, res) => {
+    const auth = getAuth(req);
+    const u = await loadTargetUser(ctx, auth, String(req.params.id));
+    res.json({
+      canManage: canManage(auth.user, u),
+      devices: await all(ctx.db, "SELECT id, label, status, first_seen_at, last_seen_at, decided_at FROM devices WHERE user_id = ? AND status != 'revoked' ORDER BY last_seen_at DESC", u.id),
+    });
+  });
+
+  r.post('/admin/devices/:id/:action', async (req, res) => {
+    const auth = getAuth(req);
+    const action = oneOf(req.params.action, 'action', ['trust', 'revoke'] as const);
+    const d = await one(ctx.db, 'SELECT * FROM devices WHERE id = ?', idParam(req.params.id));
+    if (!d) throw new HttpError(404, 'not_found', 'Not found.');
+    const owner = await loadTargetUser(ctx, auth, d.user_id);
+    if (!canManage(auth.user, owner)) throw new HttpError(403, 'cannot_manage_user', 'You can only manage employee accounts, and not your own.');
+    const why = reason(req.body?.reason);
+    await tx(ctx.db, async () => {
+      await run(ctx.db, 'UPDATE devices SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?', action === 'trust' ? 'trusted' : 'revoked', auth.user.id, ctx.now(), d.id);
+      // Removing a device signs it out at once.
+      if (action === 'revoke') await run(ctx.db, "UPDATE sessions SET revoked_at = ?, revoked_reason = 'device_revoked' WHERE device_id = ? AND revoked_at IS NULL", ctx.now(), d.id);
+    });
+    await audit(ctx, auth.actor, action === 'trust' ? 'device.trusted' : 'device.revoked', { type: 'device', id: d.id }, { userId: d.user_id, reason: why });
+    res.json({ ok: true });
+  });
 
   r.get('/admin/users/:id', async (req, res) => {
     const auth = getAuth(req);

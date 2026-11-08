@@ -1,7 +1,7 @@
 # Hadir — QR + selfie attendance
 
 A responsive web app for clock-in / clock-out. An employee signs in, scans a workplace QR code
-that the server rotates every 15 seconds, takes a live selfie, and the server records the event
+that the server rotates every 5 seconds, takes a live selfie, and the server records the event
 using **server time**. Admins review flagged scans and make documented corrections; Super Admins
 run the organisation. English and Arabic (RTL) are fully supported.
 
@@ -58,7 +58,7 @@ selfie), `selfies.ts` (storage, retention), `auth.ts` / `http.ts` (sessions, CSR
 | `sessions` | Server-side sessions (only a SHA-256 of the cookie token is stored), CSRF token, MFA state, `reauth_required`, device |
 | `devices` | App-generated device credential (HttpOnly cookie, hashed) + `trusted`/`pending`/`revoked` |
 | `branches`, `departments`, `schedules`, `schedule_segments`, `holidays`, `settings` | Organisation configuration |
-| `display_devices` | Paired kiosk screens (one-time pairing code → hashed display token) |
+| `display_devices` | The QR screen of each reception account (no pairing codes) |
 | `qr_tokens` | Every issued workplace code: branch, display, issue/expiry, single-use consumption |
 | `scan_sessions` | Binds employee + auth session + device + QR token + branch + event type + nonce; `UNIQUE(qr_token_id, user_id)` |
 | `selfies` | Metadata for encrypted images (hash, size, legal hold, deletion) |
@@ -80,7 +80,7 @@ flags) · `exception` (no selfie, reason recorded) · `approved` / `rejected` (a
 **Scan flow (clock-in and clock-out are identical)**
 
 1. Employee signs in (password → TOTP if enabled). Must have acknowledged the photo notice.
-2. Kiosk shows `H1.<id>.<exp>.<hmac>` as a QR. The server rotates it every 15 s and keeps the
+2. Kiosk shows `H1.<id>.<exp>.<hmac>` as a QR. The server rotates it every 5 s and keeps the
    previous one valid for a 5 s grace window so scans during refresh succeed.
 3. `POST /api/scan/start {qr, location?}` — server verifies HMAC, expiry, DB row, display and
    branch status, single-use consumption, and per-employee reuse. It decides **clock-in vs
@@ -121,7 +121,7 @@ flags) · `exception` (no selfie, reason recorded) · `approved` / `rejected` (a
 | Create employee accounts (numbers auto-generated from the department code, e.g. OPS-0001) | | ✓ | ✓ |
 | Reset employee passwords; delete employees (deactivated instead if they have attendance history) | | ✓ | ✓ |
 | Departments, locations (branches), working hours (schedules), holidays | | ✓ | ✓ |
-| Create Admin / Super Admin accounts, edit roles, pair kiosk screens, settings, sessions/devices, retention, audit log, alert acknowledgement | | | ✓ |
+| Create Admin / Super Admin accounts, edit roles, settings, sessions/devices, retention, audit log, alert acknowledgement | | | ✓ |
 
 **Reception** accounts (created by Super Admins, tied to one branch) only show that branch's QR code: signing in opens the QR screen directly with no pairing code. They can't clock in, see anyone's data, use admin pages or the mobile app, and their sessions last 30 days so the front-desk screen stays on. Deactivating the account turns the screen off at once.
 
@@ -162,8 +162,8 @@ npm run seed-demo
 npm start
 ```
 
-Open `http://localhost:3100`. For the kiosk, sign in as Super Admin → Organisation → *Pair a
-screen*, then open `/display` on the screen and enter the one-time code.
+Open `http://localhost:3100`. For the QR screen, sign in with a **reception** account (create one
+under People with the role Reception); it opens `/display` for its branch. There are no pairing codes.
 
 > Phones can't use the camera over plain `http://` on the LAN. To test on a phone, use HTTPS: a
 > reverse proxy (below), a tunnel, or `TLS_CERT_FILE`/`TLS_KEY_FILE` with a locally trusted cert
@@ -213,6 +213,11 @@ valid at that moment (≤ 20 s).
 
 ## 6. Security controls
 
+- **One employee = one approved device**: attendance requests are signed by a non-exportable
+  ECDSA P-256 key in the phone's Android Keystore / iOS Secure Enclave (or a WebCrypto key in the
+  browser). The first device is approved automatically; every replacement needs an Admin. One
+  sign-in at a time for employees. See [docs/DEVICE-BINDING.md](docs/DEVICE-BINDING.md).
+
 - **Authentication**: scrypt hashes; generic login errors with constant-time dummy verification;
   per-IP and per-account rate limits; lockout after 5 failures (configurable) with an alert.
 - **MFA**: TOTP, required for Admins/Super Admins by default; codes can't be replayed; 5 wrong
@@ -243,7 +248,7 @@ valid at that moment (≤ 20 s).
 
 | Control | Helps against | Cannot guarantee |
 |---|---|---|
-| **Rotating signed QR (15 s, server-validated)** | Re-using a photo/screenshot of the code later; forged codes; replaying a captured token; scanning from home with an old code | A colleague on site can photograph the live code and send it to someone who scans it within ~20 s. Single-use mode narrows this further but doesn't remove it |
+| **Rotating signed QR (5 s, server-validated)** | Re-using a photo/screenshot of the code later; forged codes; replaying a captured token; scanning from home with an old code | A colleague on site can photograph the live code and send it to someone who scans it within ~10 s. Single-use mode narrows this further but doesn't remove it |
 | **Scan-session binding (user + login session + device + nonce + 2-min TTL)** | Completing someone else's scan; splitting the flow across devices; duplicate/concurrent submissions | If the employee hands over their unlocked, signed-in phone, the binding is satisfied |
 | **Live selfie** | Casual proxy clock-ins; creates a reviewable record that deters abuse | A browser can't prove liveness or that the camera wasn't fed a photo/virtual camera. The app never does face matching, so a selfie only helps when a human reviews it. It does **not** prove identity or presence |
 | **Individual accounts, MFA, lockout** | Password guessing and casual password sharing | An employee who willingly shares password *and* authenticator |
@@ -286,7 +291,7 @@ device token, both kept in the phone's secure storage instead of cookies. See
 ## API overview
 
 `/api/auth/*` login, MFA, password, reauth, logout · `/api/me/*` own status, attendance, events,
-requests, devices · `/api/scan/*` start, selfie, exception, cancel · `/api/display/*` pair, current
+requests, devices · `/api/scan/*` start, selfie, exception, cancel · `/api/display/current`
 code · `/api/admin/*` dashboard, users, profiles, reviews, selfies, exceptions, adjustments,
 alerts, CSV · `/api/super/*` users, org, schedules, holidays, displays, settings, sessions,
 devices, legal hold, retention, audit, alert acknowledgement.

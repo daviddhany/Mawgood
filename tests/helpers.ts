@@ -100,7 +100,7 @@ export async function setup(): Promise<Harness> {
   const displayId = newId();
   await run(db, "INSERT INTO display_devices (id, branch_id, name, token_hash, status, created_by, created_at) VALUES (?, ?, 'Lobby', ?, 'active', ?, ?)", displayId, branchId, sha256(randomToken()), users.superAdmin.id, now);
   // Most tests do not exercise MFA; one test turns it back on.
-  await saveSettings(ctx, { require_mfa_for_admins: false, session_idle_minutes: 720, session_absolute_hours: 720, scan_review_policy: 'manual' }, 'test');
+  await saveSettings(ctx, { require_mfa_for_admins: false, session_idle_minutes: 720, session_absolute_hours: 720, scan_review_policy: 'manual', device_policy: 'flag', single_session: false, device_binding: 'off' }, 'test');
 
   // Time jumps simulate an employee who keeps using the app, so sessions stay alive across days.
   const touch = async () => {
